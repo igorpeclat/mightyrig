@@ -6,72 +6,131 @@
   <title>MightyRig Editor — NUX Mighty Plug Pro Standalone</title>
   <link rel="stylesheet" href="style.css" />
 </head>
-<body>
+<body class="scene-theme-0">
   <header class="topbar">
     <div class="brand">
+      <span class="hw-led scene-color-0" id="topHwLed" title="Cor do LED físico na pedaleira"></span>
       <span>MIGHTY<span class="accent">RIG</span></span>
-      <span class="sub">MP-3 Standalone · MIMXRT1176</span>
+      <span class="sub">MP-3 · MIMXRT1176</span>
     </div>
 
     <div class="meters">
       <div class="meter">
-        <span>CPU <strong id="cpuVal">29%</strong></span>
+        <span>CPU <strong id="cpuVal">0%</strong></span>
         <div class="meter-bar"><div class="meter-fill" id="cpuFill"></div></div>
       </div>
       <div class="meter">
-        <span>OUT <strong id="outVal">-12 dB</strong></span>
+        <span>OUT <strong id="outVal">-60 dB</strong></span>
         <div class="meter-bar"><div class="meter-fill" id="outFill"></div></div>
       </div>
       <div class="meter">
-        <span>BATT <strong id="battVal">86%</strong></span>
+        <span>BATT <strong id="battVal">--%</strong></span>
         <div class="meter-bar"><div class="meter-fill" id="battFill"></div></div>
       </div>
     </div>
 
-    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+    <div class="top-actions">
       <span id="connBadge" class="badge warn">DEMO SIMULATOR</span>
       <button id="btnConnect" class="btn primary">Conectar USB (WebSerial)</button>
       <button id="btnStage" class="btn">Stage View</button>
-      <button id="btnExport" class="btn">Export .json</button>
+      <button id="btnExport" class="btn">Export</button>
       <label class="btn" style="margin:0;">
-        Import .json <input id="fileImport" type="file" accept=".json" hidden />
+        Import <input id="fileImport" type="file" accept=".json" hidden />
       </label>
     </div>
   </header>
 
   <section class="toolbar">
-    <label>Preset:
+    <div class="preset-group">
+      <label class="field-label">Preset</label>
       <select id="presetSelect"></select>
-    </label>
-    <input id="presetName" type="text" maxlength="23" value="Ambient Whammy Rig" />
-    <button id="btnSaveFlash" class="btn primary">Salvar A/B na Flash</button>
-
-    <div class="scenes" id="sceneTabs">
-      <button class="scene-btn active" data-scene="0">S1 Clean</button>
-      <button class="scene-btn" data-scene="1">S2 Crunch</button>
-      <button class="scene-btn" data-scene="2">S3 Lead</button>
-      <button class="scene-btn" data-scene="3">S4 Cloud Freeze</button>
+      <input id="presetName" type="text" maxlength="23" value="Ambient Whammy Rig" />
+      <button id="btnSaveFlash" class="btn primary">Salvar A/B</button>
     </div>
 
-    <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
-      <label>BPM <input id="bpmInput" type="number" min="40" max="240" value="120" style="width:68px;" /></label>
+    <div class="scenes" id="sceneTabs" title="Cores espelham o LED físico do NUX (atalhos 1-4)">
+      <button class="scene-btn scene-0 active" data-scene="0">
+        <span class="scene-dot"></span><span>S1 Clean</span>
+      </button>
+      <button class="scene-btn scene-1" data-scene="1">
+        <span class="scene-dot"></span><span>S2 Crunch</span>
+      </button>
+      <button class="scene-btn scene-2" data-scene="2">
+        <span class="scene-dot"></span><span>S3 Whammy</span>
+      </button>
+      <button class="scene-btn scene-3" data-scene="3">
+        <span class="scene-dot"></span><span>S4 Cloud</span>
+      </button>
+    </div>
+
+    <div class="bpm-group">
+      <label class="field-label">BPM</label>
+      <input id="bpmInput" type="number" min="40" max="240" value="120" style="width:66px;" />
       <button id="btnTap" class="btn">TAP</button>
     </div>
   </section>
 
   <main>
-    <div class="stage-overlay">
-      <h1 id="stagePresetTitle" style="font-size:2.4rem; margin:0;">01 — Ambient Whammy Rig</h1>
-      <p style="color:var(--muted);">Modo Palco · Clique ou use MIDI CC para trocar cenas com spillover de 4 s</p>
-      <div class="stage-scenes" id="stageScenes"></div>
-    </div>
-
-    <div class="routing-bar">
-      <div>
-        <strong>Cadeia de Sinal (16 blocos · arraste para reordenar)</strong>
-        <span style="margin-left:10px;">Spillover 4s · 48 kHz 24-bit · Soft Limiter ±0.98</span>
+    <!-- STAGE VIEW (Modo Palco estilo UltraRig) -->
+    <section class="stage-overlay">
+      <div class="stage-header">
+        <div class="stage-title-wrap">
+          <span class="hw-led large scene-color-0" id="stageHwLed"></span>
+          <div>
+            <div class="stage-kicker" id="stageSceneKicker">SCENE 1 · LED VERDE</div>
+            <h1 id="stagePresetTitle">01 — Ambient Whammy Rig</h1>
+          </div>
+        </div>
+        <button id="btnExitStage" class="btn">✕ Sair do Stage View (Esc)</button>
       </div>
-      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+
+      <div class="stage-scenes" id="stageScenes"></div>
+
+      <div class="stage-bottom-grid">
+        <div class="stage-card">
+          <div class="stage-card-head">
+            <span>AFINADOR CROMÁTICO (YIN · BARÍTONA &amp; BAIXO)</span>
+            <span class="badge ok">38.5 Hz – 1.5 kHz</span>
+          </div>
+          <div class="stage-tuner">
+            <div class="stage-tuner-note" id="stageTunerNote">--</div>
+            <div class="stage-tuner-meta" id="stageTunerMeta">Toque uma corda...</div>
+            <div class="tuner-track large">
+              <div class="tuner-center-mark"></div>
+              <div class="tuner-needle" id="stageTunerNeedle"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="stage-card">
+          <div class="stage-card-head">
+            <span>AÇÕES RÁPIDAS DE PALCO</span>
+            <span id="stageLooperBadge" class="badge">LOOPER: EMPTY</span>
+          </div>
+          <div class="stage-quick-actions">
+            <button id="btnStageFreezeRev" class="btn stage-action-btn">❄ FREEZE Reverb (F)</button>
+            <button id="btnStageFreezeDly" class="btn stage-action-btn">❄ FREEZE Delay</button>
+          </div>
+          <div class="looper-btns" style="margin-top:12px;">
+            <button class="btn danger" data-looper="1">● REC</button>
+            <button class="btn" data-looper="2">▶ PLAY</button>
+            <button class="btn" data-looper="3">＋ DUB</button>
+            <button class="btn" data-looper="4">■ STOP</button>
+            <button class="btn" data-looper="0">✕ CLEAR</button>
+          </div>
+          <div class="stage-active-chain" id="stageActiveChain"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- EDITOR NORMAL -->
+    <div class="routing-bar">
+      <div class="routing-info">
+        <strong>Cadeia de Sinal</strong>
+        <span class="scene-pill scene-0" id="chainScenePill"><span class="scene-dot"></span>Scene 1 · LED Verde</span>
+        <span class="hint">Clique para editar · clique no LED (ou 2×) para ligar/desligar · arraste para reordenar</span>
+      </div>
+      <div class="routing-controls">
         <label>Split:
           <select id="splitMode">
             <option value="0">Series</option>
@@ -99,32 +158,38 @@
           <option value="3">Compressor</option>
           <option value="2">Smart Gate</option>
         </select>
-        <button id="btnAddBlock" class="btn">+ Adicionar Bloco</button>
+        <button id="btnAddBlock" class="btn">+ Bloco</button>
       </div>
     </div>
 
     <div class="chain-wrap" id="chainWrap"></div>
 
     <div class="inspector-grid">
-      <section class="card">
+      <section class="card inspector-card" id="inspectorCard">
         <h3>
-          <span id="inspTitle">Selecione um bloco</span>
+          <span class="insp-title-wrap">
+            <span class="insp-cat-dot" id="inspCatDot"></span>
+            <span id="inspTitle">Selecione um bloco</span>
+          </span>
           <div style="display:flex; gap:8px;">
             <button id="btnToggleBlock" class="btn">Ativo</button>
             <button id="btnRemoveBlock" class="btn danger">Remover</button>
           </div>
         </h3>
-        <div id="inspExtra" style="margin-bottom:12px;"></div>
+        <div id="inspExtra" class="insp-extra"></div>
         <div class="params-grid" id="paramsGrid"></div>
       </section>
 
-      <aside style="display:flex; flex-direction:column; gap:16px;">
+      <aside class="side-col">
         <section class="card">
           <h3>Afinador Cromático (YIN) <span class="badge ok">±0.5 cent</span></h3>
           <div class="tuner-box">
-            <div class="tuner-note" id="tunerNote">A4</div>
-            <div id="tunerMeta" style="font-size:0.82rem; color:var(--muted);">440.0 Hz · 0.0 cents</div>
-            <div class="tuner-track"><div class="tuner-needle" id="tunerNeedle"></div></div>
+            <div class="tuner-note" id="tunerNote">--</div>
+            <div id="tunerMeta" class="tuner-meta">Aguardando nota...</div>
+            <div class="tuner-track">
+              <div class="tuner-center-mark"></div>
+              <div class="tuner-needle" id="tunerNeedle"></div>
+            </div>
           </div>
           <h3>Looper RAM (IMA-ADPCM) <span id="looperBadge" class="badge">EMPTY</span></h3>
           <div class="looper-btns">
@@ -137,7 +202,7 @@
         </section>
 
         <section class="card">
-          <h3>Segurança &amp; Telemetria RT1176</h3>
+          <h3>Telemetria RT1176 &amp; Hardware</h3>
           <div class="diag-list" id="diagBox">Aguardando telemetria...</div>
         </section>
       </aside>
