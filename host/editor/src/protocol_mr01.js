@@ -13,6 +13,7 @@ export const Opcode = {
   SelectScene: 0x12,
   GetTuner: 0x13,
   SetGraphTopology: 0x14,
+  SetMasterVol: 0x15,
   SetStageFull: 0x16,
   LoadPreset: 0x20,
   SavePreset: 0x21,

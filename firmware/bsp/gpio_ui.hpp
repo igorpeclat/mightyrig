@@ -32,6 +32,8 @@ void audio_codec_hold_silent() noexcept;
 // Button inspection (active-low hardware inputs extracted from MP3_OR_V3.0.5.bin).
 bool is_preset_button_pressed() noexcept;
 bool is_power_button_pressed() noexcept;
+bool is_vol_up_pressed() noexcept;
+bool is_vol_down_pressed() noexcept;
 
 // RGB status LED control (GPIO8/GPIO10).
 void set_status_led(LedColor color) noexcept;

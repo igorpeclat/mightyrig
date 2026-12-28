@@ -131,6 +131,31 @@ export const SIGNATURE_PRESETS = [
 ];
 
 /**
+ * Tolerant JSON parser for .nam and external preset files:
+ * strips UTF-8 BOM, trailing commas before } or ], and gives clear errors if HTML/ZIP is selected.
+ */
+export function parseTolerantJson(rawText, filename = "file") {
+  let txt = String(rawText || "").replace(/^\uFEFF/, "").trim();
+  if (txt.startsWith("<!DOCTYPE") || txt.startsWith("<html") || txt.startsWith("<HTML")) {
+    throw new Error(`"${filename}" é uma página HTML (não o arquivo .nam real). Baixe o arquivo .nam direto no TONE3000.`);
+  }
+  if (txt.startsWith("PK\x03\x04")) {
+    throw new Error(`"${filename}" é um arquivo .zip! Descompacte primeiro e selecione o arquivo .nam de dentro.`);
+  }
+  // Remove trailing commas before } or ] (common in JSON5 / older .nam exports)
+  const cleaned = txt
+    .replace(/,\s*([}\]])/g, "$1")
+    .replace(/\bNaN\b/g, "0")
+    .replace(/\b-?Infinity\b/g, "0");
+  try {
+    return JSON.parse(cleaned);
+  } catch (e) {
+    const preview = txt.slice(0, 140).replace(/\s+/g, " ");
+    throw new Error(`${e.message}\nInício do arquivo "${filename}": "${preview}"`);
+  }
+}
+
+/**
  * Extracts 48 kHz NAM A2 Lite (1,871 float32 weights) from either:
  *  - TONE3000 A2 SlimmableContainer (.nam containing config.submodels[].model)
  *  - Standalone A2 Lite WaveNet .nam

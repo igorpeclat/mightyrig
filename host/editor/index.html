@@ -66,6 +66,9 @@
     </div>
 
     <div class="bpm-group">
+      <label class="field-label" title="Volume Master de saída (também controlado pelos botões físicos VOL+ / VOL-)">VOL</label>
+      <input id="masterVolSlider" type="range" min="-24" max="12" step="1" value="6" style="width:92px; accent-color:var(--scene-active);" />
+      <strong id="masterVolVal" style="font-size:0.78rem; min-width:44px; font-family:monospace;">+6 dB</strong>
       <label class="field-label">BPM</label>
       <input id="bpmInput" type="number" min="40" max="240" value="120" style="width:66px;" />
       <button id="btnTap" class="btn">TAP</button>

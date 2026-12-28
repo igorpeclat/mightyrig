@@ -20,8 +20,10 @@ constexpr uint32_t kCodecResetBit     = (1u << 0);
 constexpr uint32_t kPowerHoldRailBit  = (1u << 2);
 constexpr uint32_t kPowerHoldMainBit  = (1u << 29);
 constexpr uint32_t kCodecMuteMask     = 0x8800u;
-constexpr uint32_t kPresetBtnBit      = (1u << 7);
-constexpr uint32_t kPowerBtnBit       = (1u << 13);
+constexpr uint32_t kPresetBtnBit      = (1u << 7);   // GPIO8_IO07
+constexpr uint32_t kPowerBtnBit       = (1u << 13);  // GPIO8_IO13
+constexpr uint32_t kVolDownBtnBit     = (1u << 14);  // GPIO7_IO14 (verified V3.0.5 0x9df8/0xa148)
+constexpr uint32_t kVolUpBtnBit       = (1u << 8);   // GPIO10_IO08 (verified V3.0.5 0x9e0c/0xa162)
 constexpr uint32_t kLedRedBit         = (1u << 25);  // GPIO8_IO25 (mux 0x400E80F4)
 constexpr uint32_t kLedGreenBit       = (1u << 14);  // GPIO8_IO14 (mux 0x400E80C8)
 constexpr uint32_t kLedBlueBit        = (1u << 22);  // GPIO8_IO22 (mux 0x400E80E8)
@@ -61,12 +63,18 @@ void board_latch_power_hold() noexcept {
     hw::mmio32(0x400E80F4u) = 0x0Au;
     hw::mmio32(0x400E8338u) = 0x0Eu;
 
-    // 4. Configure PRESET button (GPIO8_IO07) & POWER button (GPIO8_IO13) input muxes (V3.0.5 verified)
+    // 4. Configure PRESET (GPIO8_IO07), POWER (GPIO8_IO13), VOL- (GPIO7_IO14), VOL+ (GPIO10_IO08) inputs
     hw::mmio32(0x400E80ACu) = 0x0Au;
     hw::mmio32(0x400E82F0u) = 0x0Eu;
     hw::mmio32(0x400E80C4u) = 0x0Au;
     hw::mmio32(0x400E8308u) = 0x0Eu;
+    hw::mmio32(0x400E8048u) = 0x0Au;  // GPIO7_IO14 (VOL-)
+    hw::mmio32(0x400E828Cu) = 0x0Eu;
+    hw::mmio32(0x400E81B0u) = 0x0Au;  // GPIO10_IO08 (VOL+)
+    hw::mmio32(0x400E83F4u) = 0x0Eu;
     g8.GDIR &= ~(kPresetBtnBit | kPowerBtnBit);
+    hw::gpio(hw::kGpio7Base).GDIR &= ~kVolDownBtnBit;
+    g10.GDIR &= ~kVolUpBtnBit;
     __asm__ volatile("dsb\nisb" ::: "memory");
 #endif
 }
@@ -114,6 +122,22 @@ bool is_preset_button_pressed() noexcept {
 bool is_power_button_pressed() noexcept {
 #if defined(__arm__) || defined(__ARM_ARCH)
     return (hw::gpio(hw::kGpio8Base).PSR & kPowerBtnBit) == 0u;
+#else
+    return false;
+#endif
+}
+
+bool is_vol_up_pressed() noexcept {
+#if defined(__arm__) || defined(__ARM_ARCH)
+    return (hw::gpio(hw::kGpio10Base).PSR & kVolUpBtnBit) == 0u;
+#else
+    return false;
+#endif
+}
+
+bool is_vol_down_pressed() noexcept {
+#if defined(__arm__) || defined(__ARM_ARCH)
+    return (hw::gpio(hw::kGpio7Base).PSR & kVolDownBtnBit) == 0u;
 #else
     return false;
 #endif

@@ -1,6 +1,7 @@
 import { MightyRigTransport, Opcode, parseTelemetry } from "./protocol_mr01.js";
 import {
   SIGNATURE_PRESETS,
+  parseTolerantJson,
   extractNamA2Lite,
   parseAndResampleWavIR,
   importExternalPreset,
@@ -371,7 +372,7 @@ function renderInspector() {
       const f = e.target.files[0];
       if (!f) return;
       try {
-        const parsed = JSON.parse(await f.text());
+        const parsed = parseTolerantJson(await f.text(), f.name);
         const nam = extractNamA2Lite(parsed, f.name);
         info.textContent = `Enviando ${nam.weights.length} pesos ao NUX...`;
         await uploadFloatArray(Opcode.UploadNamChunk, nam.weights, (done, tot) => {
@@ -620,6 +621,19 @@ function initControls() {
     else if (e.key === "Escape" && document.body.classList.contains("stage-mode")) toggleStage();
   });
 
+  const volSlider = document.getElementById("masterVolSlider");
+  const volVal = document.getElementById("masterVolVal");
+  if (volSlider && volVal) {
+    volSlider.addEventListener("input", async () => {
+      const db = Number(volSlider.value);
+      state.masterDb = db;
+      volVal.textContent = `${db >= 0 ? "+" : ""}${db} dB`;
+      const pay = new Uint8Array(4);
+      new DataView(pay.buffer).setFloat32(0, db, true);
+      try { await transport.send(Opcode.SetMasterVol, pay); } catch (_) {}
+    });
+  }
+
   let lastTap = 0;
   document.getElementById("btnTap").addEventListener("click", () => {
     const now = performance.now();
@@ -673,7 +687,7 @@ function initControls() {
     const f = e.target.files[0];
     if (!f) return;
     try {
-      const obj = JSON.parse(await f.text());
+      const obj = parseTolerantJson(await f.text(), f.name);
       const rig = importExternalPreset(obj);
       await loadRigObject(rig);
       alert(`Preset importado (${rig.source}): "${rig.presetName}" (${rig.blocks.length} blocos)`);

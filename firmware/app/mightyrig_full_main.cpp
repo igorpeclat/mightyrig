@@ -192,7 +192,14 @@ static void apply_active_scene(bool keep_spillover) noexcept {
         cfg.stages[st].enabled = ((mask >> st) & 1u) != 0u;
         mr::mem::copy(cfg.stages[st].p, sc.params[st], sizeof(cfg.stages[st].p));
     }
+#if defined(__arm__) || defined(__ARM_ARCH)
+    uint32_t primask = 0;
+    __asm__ volatile("mrs %0, primask\ncpsid i" : "=r"(primask) :: "memory");
     g_graph.configure(cfg, keep_spillover);
+    __asm__ volatile("msr primask, %0" :: "r"(primask) : "memory");
+#else
+    g_graph.configure(cfg, keep_spillover);
+#endif
 }
 
 static void audio_irq_callback(void*,
@@ -346,6 +353,22 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
         }
         const uint8_t ok[1] = {1};
         const uint32_t n = encode_frame(Opcode::SetGraphTopology, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SetMasterVol && hdr.length >= 4u) {
+        float db = 6.0f;
+        mr::mem::copy(&db, payload, 4);
+        db = mr::dsp::clampf(db, -24.0f, 12.0f);
+        g_active_preset.base_graph.master_db = db;
+        for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) {
+            g_active_preset.scenes[s].master_db = db;
+        }
+        apply_active_scene(true);
+        const uint32_t n = encode_frame(Opcode::SetMasterVol, 0, hdr.seq,
+                                        reinterpret_cast<const uint8_t*>(&db), 4,
+                                        g_tx_frame, sizeof(g_tx_frame));
         if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
         return;
     }
@@ -551,6 +574,8 @@ extern "C" void mr_firmware_main() {
 
     mr::bsp::ButtonDebouncer preset_btn{};
     mr::bsp::ButtonDebouncer power_btn{};
+    mr::bsp::ButtonDebouncer vol_up_btn{};
+    mr::bsp::ButtonDebouncer vol_dn_btn{};
     uint32_t last_ms = mr::bsp::millis();
 
     for (;;) {
@@ -583,11 +608,25 @@ extern "C" void mr_firmware_main() {
             last_ms = now;
             preset_btn.update(mr::bsp::is_preset_button_pressed());
             power_btn.update(mr::bsp::is_power_button_pressed());
+            vol_up_btn.update(mr::bsp::is_vol_up_pressed());
+            vol_dn_btn.update(mr::bsp::is_vol_down_pressed());
             // Hold POWER button for 1.5s (after 3s boot grace period) -> clean mute + power off!
             if (now > 3000u && power_btn.stable_pressed && power_btn.hold_ms >= 1500u) {
                 mr::bsp::sai1_dma().stop_muted();
                 g_codec.set_analog_mute(true);
                 mr::bsp::board_power_off();
+            }
+            if (!safe_mode && vol_up_btn.rising_edge()) {
+                const float db = mr::dsp::clampf(g_active_preset.base_graph.master_db + 2.0f, -24.0f, 12.0f);
+                g_active_preset.base_graph.master_db = db;
+                for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) g_active_preset.scenes[s].master_db = db;
+                apply_active_scene(true);
+            }
+            if (!safe_mode && vol_dn_btn.rising_edge()) {
+                const float db = mr::dsp::clampf(g_active_preset.base_graph.master_db - 2.0f, -24.0f, 12.0f);
+                g_active_preset.base_graph.master_db = db;
+                for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) g_active_preset.scenes[s].master_db = db;
+                apply_active_scene(true);
             }
             if (!safe_mode && preset_btn.falling_edge()) {
                 // Short press cycles scenes 0..3 smoothly with spillover
