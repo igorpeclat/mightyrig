@@ -71,6 +71,26 @@ void board_latch_power_hold() noexcept {
 #endif
 }
 
+[[noreturn]] void board_power_off() noexcept {
+#if defined(__arm__) || defined(__ARM_ARCH)
+    __asm__ volatile("cpsid i" ::: "memory");
+    auto& g8 = hw::gpio(hw::kGpio8Base);
+    // Exact V3.0.5 power-off sequence (0x5cde..0x5d04):
+    // 1. Mute headphone amp (GPIO8_IO05 = 0) and settle ~20 ms
+    g8.DR_CLEAR = (1u << 5);
+    for (uint32_t i = 0; i < 4000000u; ++i) { __asm__ volatile("nop"); }
+    // 2. Disable analog rail (GPIO8_IO02 = 0), codec reset (GPIO8_IO00 = 0), and LEDs
+    g8.DR_CLEAR = kPowerHoldRailBit | kCodecResetBit | kLedAllMask;
+    // 3. Release main POWER_HOLD latch (GPIO8_IO29 = 0)
+    g8.DR_CLEAR = kPowerHoldMainBit;
+#endif
+    for (;;) {
+#if defined(__arm__) || defined(__ARM_ARCH)
+        __asm__ volatile("wfi");
+#endif
+    }
+}
+
 void audio_codec_hold_silent() noexcept {
 #if defined(__arm__) || defined(__ARM_ARCH)
     // Hold AK4619 in reset (GPIO8[0] = 0) and force analog mute outputs (GPIO7 0x8800 = 0)

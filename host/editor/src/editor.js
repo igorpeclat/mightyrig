@@ -13,10 +13,10 @@ const BLOCK_DEFS = {
     { label: "Blend", unit: "", min: 0, max: 1, step: 0.02, def: 0.8 },
   ]},
   5: { name: "Overdrive", cat: "drive", subtypes: ["TS9", "Klon", "BD-2", "RAT", "Big Muff"], params: [
-    { label: "Drive", unit: "", min: 0, max: 1, step: 0.01, def: 0.55 },
-    { label: "Tone", unit: "Hz", min: 600, max: 6500, step: 50, def: 2600 },
+    { label: "Drive", unit: "", min: 0, max: 1, step: 0.01, def: 0.45 },
+    { label: "Tone", unit: "", min: 0, max: 1, step: 0.01, def: 0.55 },
     { label: "Level", unit: "dB", min: -12, max: 12, step: 0.5, def: 2 },
-    { label: "Clean Blend", unit: "", min: 0, max: 1, step: 0.02, def: 0.15 },
+    { label: "Clean Blend", unit: "", min: 0, max: 1, step: 0.02, def: 0.20 },
   ]},
   6: { name: "NAM A2 Lite", cat: "amp", fileKind: "nam", params: [
     { label: "Input Trim", unit: "dB", min: -12, max: 12, step: 0.5, def: 0 },
@@ -61,10 +61,12 @@ const BLOCK_DEFS = {
     { label: "Tone LPF", unit: "Hz", min: 800, max: 12000, step: 100, def: 4800 },
   ]},
   14: { name: "Reverb", cat: "time", hasFreeze: true, subtypes: ["Hall", "Plate", "Spring", "Cloud", "Shimmer"], params: [
-    { label: "Decay", unit: "", min: 0.1, max: 0.99, step: 0.01, def: 0.78 },
-    { label: "Mix", unit: "", min: 0, max: 1, step: 0.01, def: 0.42 },
-    { label: "Damping", unit: "Hz", min: 1000, max: 12000, step: 100, def: 5200 },
-    { label: "Shimmer", unit: "", min: 0, max: 1, step: 0.02, def: 0.25 },
+    { label: "Size", unit: "", min: 0.1, max: 1.0, step: 0.02, def: 0.82 },
+    { label: "Decay", unit: "", min: 0.1, max: 0.98, step: 0.01, def: 0.84 },
+    { label: "Damping", unit: "Hz", min: 1000, max: 14000, step: 100, def: 5200 },
+    { label: "Mix", unit: "", min: 0, max: 1, step: 0.01, def: 0.45 },
+    { label: "Mod Depth", unit: "", min: 0, max: 1, step: 0.02, def: 0.45 },
+    { label: "Shimmer", unit: "", min: 0, max: 1, step: 0.02, def: 0.20 },
   ]},
 };
 
@@ -84,15 +86,15 @@ const state = {
   namFile: "Default Clean (none)",
   irFile: "Default 4x12 (none)",
   blocks: [
-    { type: 2, enabled: true, subtype: 0, flags: 0, p: [-52, 2, 65, 0, 0, 0, 0, 0] },
-    { type: 11, enabled: false, subtype: 0, flags: 1, p: [12, 1.0, 60, 80, 1.0, 0, 28, 0] },
-    { type: 5, enabled: false, subtype: 1, flags: 4, p: [0.55, 2600, 2, 0.15, 0, 0, 0, 0] },
-    { type: 6, enabled: true, subtype: 0, flags: 0, p: [0, 3, 0, 0, 0, 0, 0, 0] },
-    { type: 7, enabled: true, subtype: 0, flags: 0, p: [80, 8500, 0, 0, 0, 0, 0, 0] },
-    { type: 13, enabled: true, subtype: 0, flags: 1, p: [300, 450, 0.42, 0.35, 4800, 0, 0, 0] },
-    { type: 14, enabled: true, subtype: 3, flags: 1, p: [0.78, 0.42, 5200, 0.25, 0, 0, 0, 0] },
+    { type: 2, enabled: true, subtype: 0, flags: 0, p: [-62, 24, 80, 0, 0, 0, 0, 0] },
+    { type: 11, enabled: false, subtype: 0, flags: 1, p: [12, 1.0, 60, 80, 0.70, 0, 28, 0] },
+    { type: 5, enabled: false, subtype: 1, flags: 4, p: [0.45, 0.55, 2, 0.20, 0, 0, 0, 0] },
+    { type: 6, enabled: false, subtype: 0, flags: 0, p: [0, 3, 0, 0, 0, 0, 0, 0] },
+    { type: 7, enabled: false, subtype: 0, flags: 0, p: [80, 8500, 0, 0, 0, 0, 0, 0] },
+    { type: 13, enabled: false, subtype: 0, flags: 1, p: [300, 450, 0.42, 0.35, 4800, 0, 0, 0] },
+    { type: 14, enabled: false, subtype: 3, flags: 1, p: [0.82, 0.84, 5200, 0.45, 0.45, 0.20, 0, 0] },
   ],
-  sceneMasks: [0b0011001, 0b0111101, 0b1111111, 0b1111001],
+  sceneMasks: [0x01, 0x25, 0x27, 0x61],
 };
 
 function applySceneMask(sceneIdx) {
@@ -192,7 +194,11 @@ function renderInspector() {
       if (i === blk.subtype) opt.selected = true;
       sel.appendChild(opt);
     });
-    sel.addEventListener("change", () => { blk.subtype = Number(sel.value); renderAll(); });
+    sel.addEventListener("change", () => {
+      blk.subtype = Number(sel.value);
+      pushParam(state.selectedIdx, blk.enabled, 254, blk.subtype);
+      renderAll();
+    });
     extraEl.appendChild(sel);
   }
   if (def.hasFreeze) {
@@ -203,6 +209,7 @@ function renderInspector() {
     fbtn.textContent = frozen ? "❄ FREEZE ATIVO" : "❄ Ativar FREEZE";
     fbtn.addEventListener("click", () => {
       blk.flags ^= 2;
+      pushParam(state.selectedIdx, blk.enabled, 255, blk.flags);
       renderAll();
     });
     extraEl.appendChild(fbtn);

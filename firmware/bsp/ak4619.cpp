@@ -21,9 +21,13 @@ constexpr uint8_t kStockAk4619Regs[21] = {
 
 inline void busy_wait_us(uint32_t us) noexcept {
 #if defined(__arm__) || defined(__ARM_ARCH)
-    // Conservative spin (~5 us per 1000 cycles at 200-1000 MHz)
-    const uint32_t iters = us * 120u;
-    for (uint32_t i = 0; i < iters; ++i) { __asm__ volatile("nop"); }
+    // Use hardware 996 MHz DWT cycle counter for accurate microsecond delays (no -O3 speed-up!)
+    const uint32_t cycles_per_us = 1000u;
+    const uint32_t start = dwt_cycles();
+    const uint32_t target = us * cycles_per_us;
+    while ((dwt_cycles() - start) < target) {
+        __asm__ volatile("nop");
+    }
 #else
     (void)us;
 #endif
@@ -32,7 +36,7 @@ inline void busy_wait_us(uint32_t us) noexcept {
 }  // namespace
 
 void Ak4619Codec::i2c_delay() noexcept {
-    busy_wait_us(5u);  // ~100 kHz Standard-mode I2C
+    busy_wait_us(10u);  // ~25 kHz Standard-mode I2C (matches V3.0.5 conservative bit-bang timing)
 }
 
 void Ak4619Codec::i2c_start() noexcept {
@@ -74,12 +78,20 @@ bool Ak4619Codec::i2c_write_byte(uint8_t byte) noexcept {
         g11.DR_CLEAR = kSclBit;
         i2c_delay();
     }
-    // Release SDA for ACK bit
+    // Release SDA for ACK bit (matches V3.0.5 0x8864..0x88ba Wait-ACK sequence)
+    g11.DR_SET = kSdaBit;
     g11.GDIR &= ~kSdaBit;
     i2c_delay();
     g11.DR_SET = kSclBit;
     i2c_delay();
-    const bool ack = (g11.PSR & kSdaBit) == 0u;
+    bool ack = false;
+    for (uint32_t t = 0; t < 20u; ++t) {
+        if ((g11.DR & kSdaBit) == 0u) {
+            ack = true;
+            break;
+        }
+        busy_wait_us(5u);
+    }
     g11.DR_CLEAR = kSclBit;
     i2c_delay();
     g11.GDIR |= kSdaBit;
@@ -102,15 +114,17 @@ bool Ak4619Codec::write_register(uint8_t reg, uint8_t value) noexcept {
 
 void Ak4619Codec::set_analog_mute(bool muted) noexcept {
 #if defined(__arm__) || defined(__ARM_ARCH)
+    // Verified from V3.0.5 (0x5cc0..0x5ce2 & 0x8c6e):
+    // - GPIO7 bits 11 & 15 (0x8800) MUST stay LOW (0) for normal output (HIGH mutes/shunts analog out!)
+    // - GPIO8 bit 5 (0x20) is Headphone Amp Enable: LOW = muted/off, HIGH = unmuted/on!
     auto& g7 = hw::gpio(hw::kGpio7Base);
     auto& g8 = hw::gpio(hw::kGpio8Base);
     g7.GDIR |= kAnalogMuteMsk;
     g8.GDIR |= kHpAmpEnable;
+    g7.DR_CLEAR = kAnalogMuteMsk;
     if (muted) {
         g8.DR_CLEAR = kHpAmpEnable;
-        g7.DR_CLEAR = kAnalogMuteMsk;
     } else {
-        g7.DR_SET = kAnalogMuteMsk;
         g8.DR_SET = kHpAmpEnable;
     }
 #else
@@ -127,6 +141,7 @@ bool Ak4619Codec::set_digital_mute(bool muted) noexcept {
 
 bool Ak4619Codec::init_muted() noexcept {
     initialized_ = false;
+    acked_count_ = 0;
     // 1. Keep analog mute engaged throughout reset and I2C bring-up
     set_analog_mute(true);
 
@@ -141,9 +156,9 @@ bool Ak4619Codec::init_muted() noexcept {
     hw::mmio32(0x400E80A4u) = 0x0Au;  // GPIO_EMC_B1_37 -> GPIO8_IO05 (Headphone Amp Enable)
     hw::mmio32(0x400E82E8u) = 0x0Eu;
 
-    // Configure AK4619 bit-bang I2C pins (GPIO11_IO13 SCL, GPIO11_IO14 SDA — V3.0.5 0x8bea..0x8c0c)
-    hw::mmio32(0x400E8244u) = 0x0Au;  // GPIO_DISP_B2_12 -> GPIO11_IO13
-    hw::mmio32(0x400E8248u) = 0x0Au;  // GPIO_DISP_B2_13 -> GPIO11_IO14
+    // Configure AK4619 bit-bang I2C pins (GPIO11_IO13 SCL, GPIO11_IO14 SDA — V3.0.5 0x8bea..0x8c0c, +SION)
+    hw::mmio32(0x400E8244u) = 0x1Au;  // GPIO_DISP_B2_12 -> GPIO11_IO13 + SION
+    hw::mmio32(0x400E8248u) = 0x1Au;  // GPIO_DISP_B2_13 -> GPIO11_IO14 + SION
     hw::mmio32(0x400E8488u) = 0x0Eu;
     hw::mmio32(0x400E848Cu) = 0x0Eu;
     auto& g11 = hw::gpio(hw::kGpio11Base);
@@ -155,19 +170,21 @@ bool Ak4619Codec::init_muted() noexcept {
     auto& g8 = hw::gpio(hw::kGpio8Base);
     g8.GDIR |= kResetBit;
     g8.DR_CLEAR = kResetBit;
-    busy_wait_us(2000u);   // 2 ms reset pulse
+    busy_wait_us(20000u);  // 20 ms reset pulse (exact DWT timing)
     g8.DR_SET = kResetBit;
-    busy_wait_us(5000u);   // 5 ms post-reset settle
+    busy_wait_us(50000u);  // 50 ms post-reset settle
 #endif
 
-    // 2. Program all 21 stock registers
+    // 2. Program all 21 stock registers (count ACKs for diagnostics)
+    uint8_t ok_cnt = 0;
     for (uint8_t reg = 0; reg < kNumStockRegs; ++reg) {
-        if (!write_register(reg, kStockAk4619Regs[reg])) {
-            return false;
+        if (write_register(reg, kStockAk4619Regs[reg])) {
+            ++ok_cnt;
         }
     }
-    initialized_ = true;
-    return true;
+    acked_count_ = ok_cnt;
+    initialized_ = (ok_cnt == kNumStockRegs);
+    return initialized_;
 }
 
 }  // namespace mr::bsp

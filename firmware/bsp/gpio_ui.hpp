@@ -23,6 +23,9 @@ struct ClockAudit {
 // and configures RGB LED + button muxes (exact V3.0.5 BOARD_InitPins hardware map).
 void board_latch_power_hold() noexcept;
 
+// Cleanly mutes audio, shuts off rails/LEDs, and releases POWER_HOLD (exact V3.0.5 0x5cde..0x5d04).
+[[noreturn]] void board_power_off() noexcept;
+
 // Immediately locks AK4619 into hardware RESET + analog MUTE (mandatory in Phase 3!).
 void audio_codec_hold_silent() noexcept;
 

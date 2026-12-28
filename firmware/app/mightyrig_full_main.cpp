@@ -81,7 +81,7 @@ struct FullTelemetryPayload {
 
 static void load_factory_default_preset(mr::storage::PresetPayload& p) noexcept {
     mr::mem::set(&p, 0, sizeof(p));
-    const char name[] = "MightyRig Init";
+    const char name[] = "Ambient Whammy Rig";
     mr::mem::copy(p.name, name, sizeof(name));
     p.nam_slot = 0xFF;
     p.ir_slot = 0xFF;
@@ -90,49 +90,90 @@ static void load_factory_default_preset(mr::storage::PresetPayload& p) noexcept 
     p.scene_count = 4;
 
     auto& g = p.base_graph;
-    g.stage_count = 4;
-    g.input_hpf_hz = 55.0f;
+    g.stage_count = 7;
+    g.input_hpf_hz = 35.0f;  // Preserves baritone / drop-tuned guitar lows
     g.input_lpf_hz = 0.0f;
-    g.master_db = 0.0f;
+    g.master_db = 6.0f;      // Healthy headphone level, protected by ±0.98 soft limiter
     g.spillover_enabled = true;
     g.stereo_enabled = true;
     g.bypass_all = false;
     g.post_split.split_mode = mr::dsp::SplitMode::Series;
     g.post_split.join_mode = mr::dsp::JoinMode::Blend;
 
-    // Stage 0: Smart Noise Gate
+    // #1 (idx 0): Smart Noise Gate (gentle -62 dB threshold)
     g.stages[0].type = mr::dsp::BlockType::SmartGate;
     g.stages[0].enabled = true;
-    g.stages[0].p[0] = -52.0f;
-    g.stages[0].p[1] = 2.0f;
-    g.stages[0].p[2] = 60.0f;
+    g.stages[0].p[0] = -62.0f;
+    g.stages[0].p[1] = 24.0f;
+    g.stages[0].p[2] = 80.0f;
 
-    // Stage 1: NAM A2 Lite (clean identity default until user loads .nam)
-    g.stages[1].type = mr::dsp::BlockType::AmpNamA2;
+    // #2 (idx 1): Whammy (+12 st octave up, smooth ramp)
+    g.stages[1].type = mr::dsp::BlockType::Whammy;
     g.stages[1].enabled = false;
+    g.stages[1].flags = 1;
+    g.stages[1].p[0] = 12.0f;
+    g.stages[1].p[1] = 1.0f;
+    g.stages[1].p[2] = 60.0f;
+    g.stages[1].p[3] = 80.0f;
+    g.stages[1].p[4] = 0.70f;
+    g.stages[1].p[5] = 0.0f;
 
-    // Stage 2: Dual Delay (300 ms / 450 ms)
-    g.stages[2].type = mr::dsp::BlockType::DualDelay;
+    // #3 (idx 2): Overdrive (Klon Centaur style, 2x OS)
+    g.stages[2].type = mr::dsp::BlockType::Overdrive;
+    g.stages[2].subtype = 1;  // Klon
+    g.stages[2].flags = 4;    // 2x oversampling
     g.stages[2].enabled = false;
-    g.stages[2].p[0] = 300.0f;
-    g.stages[2].p[1] = 450.0f;
-    g.stages[2].p[2] = 0.38f;
-    g.stages[2].p[3] = 0.25f;
-    g.stages[2].p[4] = 4500.0f;
+    g.stages[2].p[0] = 0.45f;
+    g.stages[2].p[1] = 0.55f;
+    g.stages[2].p[2] = 2.0f;
+    g.stages[2].p[3] = 0.20f;
 
-    // Stage 3: Cloud Reverb
-    g.stages[3].type = mr::dsp::BlockType::Reverb;
-    g.stages[3].subtype = 3;  // Cloud
+    // #4 (idx 3): NAM A2 Lite (clean identity until user uploads .nam)
+    g.stages[3].type = mr::dsp::BlockType::AmpNamA2;
     g.stages[3].enabled = false;
-    g.stages[3].p[0] = 0.72f;
-    g.stages[3].p[1] = 0.30f;
-    g.stages[3].p[2] = 5200.0f;
+    g.stages[3].p[0] = 0.0f;
+    g.stages[3].p[1] = 3.0f;
+    g.stages[3].p[2] = 0.0f;
 
-    const uint8_t scene_masks[4] = {0x01u, 0x05u, 0x0Du, 0x0Fu};
+    // #5 (idx 4): Cab IR (bypassed clean until user uploads .wav IR)
+    g.stages[4].type = mr::dsp::BlockType::CabIR;
+    g.stages[4].enabled = false;
+    g.stages[4].p[0] = 80.0f;
+    g.stages[4].p[1] = 8500.0f;
+    g.stages[4].p[2] = 0.0f;
+
+    // #6 (idx 5): Dual Stereo Delay (300 ms / 450 ms, ping-pong)
+    g.stages[5].type = mr::dsp::BlockType::DualDelay;
+    g.stages[5].flags = 1;
+    g.stages[5].enabled = false;
+    g.stages[5].p[0] = 300.0f;
+    g.stages[5].p[1] = 450.0f;
+    g.stages[5].p[2] = 0.42f;
+    g.stages[5].p[3] = 0.35f;
+    g.stages[5].p[4] = 4800.0f;
+
+    // #7 (idx 6): Cloud Reverb (supports Freeze via flags bit 1)
+    g.stages[6].type = mr::dsp::BlockType::Reverb;
+    g.stages[6].subtype = 3;  // Cloud
+    g.stages[6].flags = 1;
+    g.stages[6].enabled = false;
+    g.stages[6].p[0] = 0.82f;    // size
+    g.stages[6].p[1] = 0.84f;    // decay
+    g.stages[6].p[2] = 5200.0f;  // damping_hz
+    g.stages[6].p[3] = 0.45f;    // mix
+    g.stages[6].p[4] = 0.45f;    // mod_depth
+    g.stages[6].p[5] = 0.20f;    // shimmer_amt
+    g.stages[6].p[6] = 0.0f;     // level_db
+
+    // S1 Clean (Green): Gate
+    // S2 Crunch (Blue): Gate + Klon Overdrive + Dual Delay
+    // S3 Lead/Whammy (Orange): Gate + Whammy (+12st) + Klon + Dual Delay
+    // S4 Ambient Cloud (Red): Gate + Dual Delay + Cloud Reverb
+    const uint8_t scene_masks[4] = {0x01u, 0x25u, 0x27u, 0x61u};
     for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) {
         p.scenes[s].enabled_mask_lo = scene_masks[s];
         p.scenes[s].enabled_mask_hi = 0;
-        p.scenes[s].master_db = 0.0f;
+        p.scenes[s].master_db = 6.0f;
         for (uint32_t st = 0; st < mr::dsp::kMaxStages; ++st) {
             mr::mem::copy(p.scenes[s].params[st], g.stages[st].p, sizeof(g.stages[st].p));
         }
@@ -212,7 +253,7 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
         tp.fault_count = j.fault_count;
         tp.last_fault_pc = j.last_fault_pc;
         tp.sai_irq_count = st.irq_count;
-        uint32_t aflags = 0u;
+        uint32_t aflags = static_cast<uint32_t>(g_codec.acked_count()) << 8;
         if (g_codec.is_initialized()) aflags |= 1u;
         if (st.irq_count > 0u) aflags |= 2u;
 #if defined(__arm__) || defined(__ARM_ARCH)
@@ -239,13 +280,13 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
     }
 
     if (op == Opcode::SetBlockParam && hdr.length >= 7) {
-        // [0]=stage_idx, [1]=enabled(0/1/255=keep), [2]=param_idx, [3..6]=float32 LE
+        // [0]=stage_idx, [1]=enabled(0/1/255=keep), [2]=param_idx (0..7, 254=subtype, 255=flags), [3..6]=float32 LE
         const uint8_t st = payload[0];
         const uint8_t en = payload[1];
         const uint8_t pi = payload[2];
         float val = 0.0f;
         mr::mem::copy(&val, payload + 3, sizeof(val));
-        if (st < mr::dsp::kMaxStages && pi < mr::dsp::kMaxParams) {
+        if (st < mr::dsp::kMaxStages) {
             auto& sc = g_active_preset.scenes[g_active_scene];
             if (en <= 1u) {
                 uint8_t& mask_byte = (st < 8u) ? sc.enabled_mask_lo : sc.enabled_mask_hi;
@@ -253,8 +294,14 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
                 if (en != 0u) mask_byte |= bit;
                 else mask_byte &= static_cast<uint8_t>(~bit);
             }
-            sc.params[st][pi] = val;
-            apply_active_scene(false);
+            if (pi < mr::dsp::kMaxParams) {
+                sc.params[st][pi] = val;
+            } else if (pi == 254u) {
+                g_active_preset.base_graph.stages[st].subtype = static_cast<uint8_t>(val);
+            } else if (pi == 255u) {
+                g_active_preset.base_graph.stages[st].flags = static_cast<uint8_t>(val);
+            }
+            apply_active_scene(true);
         }
         const uint8_t ok[1] = {1};
         const uint32_t n = encode_frame(Opcode::SetBlockParam, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
@@ -336,8 +383,15 @@ extern "C" void mr_firmware_main() {
     g_battery.reset();
     mr::bsp::usb_otg1().init();
 
-    // 5. Initialize DSP graph + 6s IMA-ADPCM Looper (FlexSPI ROM API kept lazy until SavePreset!)
+    // 5. CRITICAL: Zero NOLOAD .ocram_dsp buffers explicitly (no CRT zeroing of NOLOAD sections!)
+    mr::mem::set(&g_graph, 0, sizeof(g_graph));
+    mr::mem::set(g_delay_ring_l, 0, sizeof(g_delay_ring_l));
+    mr::mem::set(g_delay_ring_r, 0, sizeof(g_delay_ring_r));
+    mr::mem::set(&g_active_preset, 0, sizeof(g_active_preset));
+
+    // Initialize DSP graph + 6s IMA-ADPCM Looper (FlexSPI ROM API kept lazy until SavePreset!)
     g_graph.bind_delay_memory(g_delay_ring_l, g_delay_ring_r);
+    g_graph.set_muted(false);
     g_graph.reset();
     g_looper.attach_storage(g_looper_ram, sizeof(g_looper_ram));
     load_factory_default_preset(g_active_preset);
@@ -364,6 +418,7 @@ extern "C" void mr_firmware_main() {
 #endif
 
     mr::bsp::ButtonDebouncer preset_btn{};
+    mr::bsp::ButtonDebouncer power_btn{};
     uint32_t last_ms = mr::bsp::millis();
 
     for (;;) {
@@ -395,6 +450,13 @@ extern "C" void mr_firmware_main() {
         if (now != last_ms) {
             last_ms = now;
             preset_btn.update(mr::bsp::is_preset_button_pressed());
+            power_btn.update(mr::bsp::is_power_button_pressed());
+            // Hold POWER button for 1.5s (after 3s boot grace period) -> clean mute + power off!
+            if (now > 3000u && power_btn.stable_pressed && power_btn.hold_ms >= 1500u) {
+                mr::bsp::sai1_dma().stop_muted();
+                g_codec.set_analog_mute(true);
+                mr::bsp::board_power_off();
+            }
             if (!safe_mode && preset_btn.falling_edge()) {
                 // Short press cycles scenes 0..3 smoothly with spillover
                 g_active_scene = static_cast<uint8_t>((g_active_scene + 1u) % mr::storage::kMaxScenes);

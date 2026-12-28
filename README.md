@@ -134,8 +134,9 @@ Open `http://127.0.0.1:8765` in Chromium/Chrome (WebSerial enabled) and click **
 - [x] **Phase 1 (Gate G0)**: Byte-exact DFU tool & live stock V3.0.5 restore verified on silicon
 - [x] **Phase 2**: Freestanding C++20 DSP suite, atomic A/B storage, `MR01` protocol, ASan/UBSan + NumPy oracles
 - [x] **Phase 3 (Gate G2)**: Standalone MIMXRT1176 bare-metal boot (`996 MHz`) + native `USB_OTG1` CDC-ACM live on silicon
-- [ ] **Phase 4 (Gate G3 — In Progress)**: Live AK4619 + SAI1/eDMA0 48 kHz audio validation, `.nam`/`.wav` upload over USB, FlexSPI persistence validation
-- [ ] **Phase 5**: USB Audio (UAC2) & USB MIDI endpoints + full graph topology sync in Editor
+- [x] **Phase 4a (Gate G3 — Live Audio Verified on Silicon!)**: `AK4619` (`21/21` ACK), `AUDIO_PLL` lock (`393.216 MHz`), `SAI1`/`eDMA0` TDM4 `48 kHz` (`6,000 IRQs/s`, `~3.6% CPU`, `0 overruns`, `0 faults`), live guitar audio + YIN tuner (down to `38.5 Hz` baritone) + 4 scenes + WebSerial Editor + native 1.5s `POWER`-hold shutdown
+- [ ] **Phase 4b**: Real `.nam` A2 Lite & `.wav` Cab IR upload over USB CDC + FlexSPI atomic A/B preset persistence validation + live graph topology sync (`SetGraphTopology`)
+- [ ] **Phase 5**: USB Audio (UAC2 48 kHz 24-bit) & USB MIDI endpoints + physical `VOL+`/`VOL-` buttons
 - [ ] **Phase 6**: Bluetooth (`LPUART6` BLE MIDI + BT Audio mix)
 
 ---

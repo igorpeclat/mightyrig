@@ -25,6 +25,7 @@ public:
     bool set_digital_mute(bool muted) noexcept;
 
     bool is_initialized() const noexcept { return initialized_; }
+    uint8_t acked_count() const noexcept { return acked_count_; }
 
 private:
     static void i2c_delay() noexcept;
@@ -33,6 +34,7 @@ private:
     static bool i2c_write_byte(uint8_t byte) noexcept;
 
     bool initialized_ = false;
+    uint8_t acked_count_ = 0;
 };
 
 }  // namespace mr::bsp
