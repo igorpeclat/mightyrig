@@ -1,0 +1,41 @@
+MightyRig — Third-Party Notices & Clean-Room Attribution
+========================================================
+
+MightyRig is an independent, 100% standalone, clean-room open-source bare-metal
+firmware and WebSerial editor for guitarists who own an NXP MIMXRT1176-based
+NUX Mighty Plug Pro (MP-3) headphone amplifier.
+
+1. No Proprietary Assets Distributed
+------------------------------------
+This repository contains ZERO proprietary binaries, ZERO extracted factory code,
+ZERO factory IRs, ZERO factory amp models, and ZERO copyrighted materials from
+Cherub Technology Co., Ltd. / NUX, NXP Semiconductors, or AKM. Users who wish
+to restore factory firmware must download the official firmware package directly
+from the hardware manufacturer.
+
+2. Trademarks & Non-Affiliation
+-------------------------------
+- "NUX" and "Mighty Plug Pro" are trademarks of Cherub Technology Co., Ltd.
+- "i.MX RT1170" / "MIMXRT1176" are trademarks of NXP Semiconductors.
+- "AK4619" is a product of Asahi Kasei Microdevices Corporation (AKM).
+- "Neural Amp Modeler" (NAM) is created by Steven Atkinson.
+
+MightyRig is an independent community project and is NOT affiliated with,
+endorsed by, or supported by Cherub Technology / NUX, NXP, or AKM.
+
+3. Open-Source & Public Documentation References
+------------------------------------------------
+This project was implemented independently from scratch in C/C++20 and
+JavaScript, informed by public hardware datasheets and MIT-licensed community
+research:
+- NXP i.MX RT1170 Processor Reference Manual (public manufacturer documentation)
+- AKM AK4619VN Datasheet (public manufacturer documentation)
+- NeuralAmpModelerCore (MIT License) — public `.nam` WaveNet / A2 JSON format
+- mighty-nam (MIT License) — community hardware mapping documentation for MP-3
+
+4. USB Vendor/Product ID Notice
+-------------------------------
+During development, the USB CDC-ACM device descriptor uses VID `0x1209` /
+PID `0x4D52` as a placeholder (`pid.codes` open-source range). Before any
+formal binary hardware release distribution, an officially allocated PID from
+https://pid.codes/ should be registered and assigned.

@@ -1,0 +1,25 @@
+# Build artifacts & generated binaries (never commit firmware binaries or WAV renders)
+build/
+*.o
+*.obj
+*.a
+*.elf
+*.bin
+*.bina
+*.hex
+*.map
+*.manifest.json
+*.wav
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
+*.swp
+*~

@@ -1,0 +1,421 @@
+/* MightyRig Phase 4 — Full Standalone Firmware Entry Point
+ * Integrates:
+ *  - 3-Boot Guard + Crash Journal + Safe Mode (LED Orange, Audio Muted, USB CDC)
+ *  - AK4619 Codec + SAI1 TDM4 / eDMA0 Ping-Pong (8 frames @ 48 kHz)
+ *  - 16-Block Parallel AudioGraph (NAM A2 Lite, Cab IR, Whammy, Dual Delay, Cloud/Shimmer Freeze, Drives/EQ/Mod, Tuner)
+ *  - 30s IMA-ADPCM RAM Looper in OCRAM2/3 (720 KiB)
+ *  - FlexSPI1 Boot ROM API + Atomic Dual-Copy A/B Preset Bank (32 presets x 4 scenes)
+ *  - USB_OTG1 CDC-ACM MR01 Control & Live Telemetry Protocol
+ */
+#include "boot/boot_guard.hpp"
+#include "boot/mpu_cache.hpp"
+#include "bsp/ak4619.hpp"
+#include "bsp/battery_adc.hpp"
+#include "bsp/flexspi_rom.hpp"
+#include "bsp/gpio_ui.hpp"
+#include "bsp/rt1176_regs.hpp"
+#include "bsp/sai_dma.hpp"
+#include "bsp/usb_otg1.hpp"
+#include "common/mr_freestanding.hpp"
+#include "dsp/graph.hpp"
+#include "dsp/looper.hpp"
+#include "protocol/control_proto.hpp"
+#include "storage/atomic_bank.hpp"
+
+extern "C" void mr_rtwdog3_refresh() noexcept;
+
+namespace {
+
+#if defined(__arm__) || defined(__ARM_ARCH)
+#define MR_OCRAM_DSP __attribute__((section(".ocram_dsp"), aligned(32)))
+#else
+#define MR_OCRAM_DSP alignas(32)
+#endif
+
+// Large DSP buffers reside in physical OCRAM1+2+ECC (0x20250000..0x2035FFFF, NOLOAD -> 0 B flash .data)
+MR_OCRAM_DSP static mr::dsp::AudioGraph g_graph;
+MR_OCRAM_DSP static float g_delay_ring_l[mr::dsp::FxDualDelay::kMaxDelaySamples];
+MR_OCRAM_DSP static float g_delay_ring_r[mr::dsp::FxDualDelay::kMaxDelaySamples];
+MR_OCRAM_DSP static uint8_t g_flash_scratch_a[mr::storage::kRecordBytes];
+MR_OCRAM_DSP static uint8_t g_flash_scratch_b[mr::storage::kRecordBytes];
+
+// Zero-wait-state DTCM (.bss) holds 6s IMA-ADPCM looper + active preset
+static mr::dsp::Looper g_looper;
+static uint8_t g_looper_ram[144000];  // 6 s @ 48 kHz mono 4-bit IMA-ADPCM
+MR_OCRAM_DSP static mr::storage::PresetPayload g_active_preset;
+
+static mr::bsp::Ak4619Codec g_codec;
+static mr::bsp::FlexSpiRomDriver g_flash;
+static mr::bsp::BatteryMonitor g_battery;
+
+static uint8_t g_active_slot = 0;
+static uint8_t g_active_scene = 0;
+static uint8_t g_rx_accum[512];
+static uint32_t g_rx_len = 0;
+static uint8_t g_tx_frame[512];
+
+struct FullTelemetryPayload {
+    uint32_t fw_magic;           // "MR04"
+    uint32_t arm_hz;
+    uint32_t uptime_ms;
+    uint16_t battery_mv;
+    uint8_t  battery_pct;
+    uint8_t  safe_mode_reason;
+    uint8_t  active_preset;
+    uint8_t  active_scene;
+    uint8_t  looper_state;
+    uint8_t  tuner_valid;
+    float    tuner_hz;
+    float    tuner_cents;
+    int32_t  tuner_midi_note;
+    float    output_peak;
+    uint32_t cpu_last_cycles;
+    uint32_t cpu_peak_cycles;
+    uint32_t cpu_budget_cycles;
+    uint32_t audio_overruns;
+    uint32_t fault_count;
+    uint32_t last_fault_pc;
+    uint32_t sai_irq_count;
+    uint32_t audio_flags;        // bit0=codec_ok, bit1=sai_started, bit2=audio_pll_locked
+};
+
+static void load_factory_default_preset(mr::storage::PresetPayload& p) noexcept {
+    mr::mem::set(&p, 0, sizeof(p));
+    const char name[] = "MightyRig Init";
+    mr::mem::copy(p.name, name, sizeof(name));
+    p.nam_slot = 0xFF;
+    p.ir_slot = 0xFF;
+    p.active_scene = 0;
+    p.bpm = 120.0f;
+    p.scene_count = 4;
+
+    auto& g = p.base_graph;
+    g.stage_count = 4;
+    g.input_hpf_hz = 55.0f;
+    g.input_lpf_hz = 0.0f;
+    g.master_db = 0.0f;
+    g.spillover_enabled = true;
+    g.stereo_enabled = true;
+    g.bypass_all = false;
+    g.post_split.split_mode = mr::dsp::SplitMode::Series;
+    g.post_split.join_mode = mr::dsp::JoinMode::Blend;
+
+    // Stage 0: Smart Noise Gate
+    g.stages[0].type = mr::dsp::BlockType::SmartGate;
+    g.stages[0].enabled = true;
+    g.stages[0].p[0] = -52.0f;
+    g.stages[0].p[1] = 2.0f;
+    g.stages[0].p[2] = 60.0f;
+
+    // Stage 1: NAM A2 Lite (clean identity default until user loads .nam)
+    g.stages[1].type = mr::dsp::BlockType::AmpNamA2;
+    g.stages[1].enabled = false;
+
+    // Stage 2: Dual Delay (300 ms / 450 ms)
+    g.stages[2].type = mr::dsp::BlockType::DualDelay;
+    g.stages[2].enabled = false;
+    g.stages[2].p[0] = 300.0f;
+    g.stages[2].p[1] = 450.0f;
+    g.stages[2].p[2] = 0.38f;
+    g.stages[2].p[3] = 0.25f;
+    g.stages[2].p[4] = 4500.0f;
+
+    // Stage 3: Cloud Reverb
+    g.stages[3].type = mr::dsp::BlockType::Reverb;
+    g.stages[3].subtype = 3;  // Cloud
+    g.stages[3].enabled = false;
+    g.stages[3].p[0] = 0.72f;
+    g.stages[3].p[1] = 0.30f;
+    g.stages[3].p[2] = 5200.0f;
+
+    const uint8_t scene_masks[4] = {0x01u, 0x05u, 0x0Du, 0x0Fu};
+    for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) {
+        p.scenes[s].enabled_mask_lo = scene_masks[s];
+        p.scenes[s].enabled_mask_hi = 0;
+        p.scenes[s].master_db = 0.0f;
+        for (uint32_t st = 0; st < mr::dsp::kMaxStages; ++st) {
+            mr::mem::copy(p.scenes[s].params[st], g.stages[st].p, sizeof(g.stages[st].p));
+        }
+    }
+}
+
+static void apply_active_scene(bool keep_spillover) noexcept {
+    if (g_active_scene >= mr::storage::kMaxScenes) g_active_scene = 0;
+    mr::dsp::GraphConfig cfg = g_active_preset.base_graph;
+    const auto& sc = g_active_preset.scenes[g_active_scene];
+    cfg.master_db = sc.master_db;
+    const uint16_t mask = static_cast<uint16_t>(sc.enabled_mask_lo)
+                        | (static_cast<uint16_t>(sc.enabled_mask_hi) << 8);
+    for (uint32_t st = 0; st < mr::dsp::kMaxStages; ++st) {
+        cfg.stages[st].enabled = ((mask >> st) & 1u) != 0u;
+        mr::mem::copy(cfg.stages[st].p, sc.params[st], sizeof(cfg.stages[st].p));
+    }
+    g_graph.configure(cfg, keep_spillover);
+}
+
+static void audio_irq_callback(void*,
+                               const float* guitar_in,
+                               const float* bt_l,
+                               const float* bt_r,
+                               float* out_l,
+                               float* out_r,
+                               uint32_t frames) noexcept {
+    mr::dsp::StereoBlock blk{};
+    g_graph.process(guitar_in, bt_l, bt_r, blk.l, blk.r, frames);
+    g_looper.process(blk, frames);
+    for (uint32_t i = 0; i < frames; ++i) {
+        out_l[i] = blk.l[i];
+        out_r[i] = blk.r[i];
+    }
+}
+
+static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
+                              const uint8_t* payload,
+                              mr::boot::BootGuard& guard,
+                              mr::storage::AtomicPresetBank& bank,
+                              const mr::bsp::ClockAudit& clk) noexcept {
+    using namespace mr::proto;
+    const auto op = static_cast<Opcode>(hdr.opcode);
+
+    if (op == Opcode::Ping) {
+        const uint8_t pong[4] = {'P', 'O', 'N', 'G'};
+        const uint32_t n = encode_frame(Opcode::Ping, 0, hdr.seq, pong, 4, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::GetTelemetry) {
+        FullTelemetryPayload tp{};
+        const auto& j = guard.journal();
+        const auto b = g_battery.status();
+        const auto st = mr::bsp::sai1_dma().stats();
+        const auto t = g_graph.tuner().analyze();
+
+        tp.fw_magic = 0x3430524Du;  // "MR04"
+        tp.arm_hz = clk.arm_hz;
+        tp.uptime_ms = mr::bsp::millis();
+        tp.battery_mv = b.millivolts;
+        tp.battery_pct = b.percent;
+        tp.safe_mode_reason = static_cast<uint8_t>(j.safe_mode_reason);
+        tp.active_preset = g_active_slot;
+        tp.active_scene = g_active_scene;
+        tp.looper_state = static_cast<uint8_t>(g_looper.state());
+        tp.tuner_valid = t.valid ? 1u : 0u;
+        tp.tuner_hz = t.freq_hz;
+        tp.tuner_cents = t.cents;
+        tp.tuner_midi_note = t.midi_note;
+        tp.output_peak = g_graph.telemetry().output_peak;
+        tp.cpu_last_cycles = st.last_block_cycles;
+        tp.cpu_peak_cycles = st.peak_block_cycles;
+        tp.cpu_budget_cycles = st.budget_cycles;
+        tp.audio_overruns = st.overrun_count;
+        tp.fault_count = j.fault_count;
+        tp.last_fault_pc = j.last_fault_pc;
+        tp.sai_irq_count = st.irq_count;
+        uint32_t aflags = 0u;
+        if (g_codec.is_initialized()) aflags |= 1u;
+        if (st.irq_count > 0u) aflags |= 2u;
+#if defined(__arm__) || defined(__ARM_ARCH)
+        if ((mr::hw::mmio32(0x40C84300u) & (1u << 29)) != 0u) aflags |= 4u;
+#endif
+        tp.audio_flags = aflags;
+
+        const uint32_t n = encode_frame(Opcode::GetTelemetry, 0, hdr.seq,
+                                        reinterpret_cast<const uint8_t*>(&tp), sizeof(tp),
+                                        g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SelectScene && hdr.length >= 1) {
+        if (payload[0] < mr::storage::kMaxScenes) {
+            g_active_scene = payload[0];
+            apply_active_scene(true);
+        }
+        const uint8_t ack[1] = {g_active_scene};
+        const uint32_t n = encode_frame(Opcode::SelectScene, 0, hdr.seq, ack, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SetBlockParam && hdr.length >= 7) {
+        // [0]=stage_idx, [1]=enabled(0/1/255=keep), [2]=param_idx, [3..6]=float32 LE
+        const uint8_t st = payload[0];
+        const uint8_t en = payload[1];
+        const uint8_t pi = payload[2];
+        float val = 0.0f;
+        mr::mem::copy(&val, payload + 3, sizeof(val));
+        if (st < mr::dsp::kMaxStages && pi < mr::dsp::kMaxParams) {
+            auto& sc = g_active_preset.scenes[g_active_scene];
+            if (en <= 1u) {
+                uint8_t& mask_byte = (st < 8u) ? sc.enabled_mask_lo : sc.enabled_mask_hi;
+                const uint8_t bit = static_cast<uint8_t>(1u << (st & 7u));
+                if (en != 0u) mask_byte |= bit;
+                else mask_byte &= static_cast<uint8_t>(~bit);
+            }
+            sc.params[st][pi] = val;
+            apply_active_scene(false);
+        }
+        const uint8_t ok[1] = {1};
+        const uint32_t n = encode_frame(Opcode::SetBlockParam, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::LoadPreset && hdr.length >= 1 && payload[0] < mr::storage::kMaxPresets) {
+        g_active_slot = payload[0];
+        if (g_flash.is_ready()) {
+            mr::storage::PresetPayload tmp{};
+            if (bank.load(g_active_slot, tmp, g_flash_scratch_a, g_flash_scratch_b) == mr::storage::BankResult::Ok) {
+                g_active_preset = tmp;
+            }
+        }
+        g_active_scene = 0;
+        apply_active_scene(true);
+        const uint8_t ack[1] = {g_active_slot};
+        const uint32_t n = encode_frame(Opcode::LoadPreset, 0, hdr.seq, ack, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SavePreset && hdr.length >= 1 && payload[0] < mr::storage::kMaxPresets) {
+        uint8_t status = 0;
+        if (!g_flash.is_ready()) g_flash.init();
+        if (g_flash.is_ready()) {
+            const auto res = bank.save(payload[0], g_active_preset, g_flash_scratch_a, g_flash_scratch_b);
+            status = (res == mr::storage::BankResult::Ok) ? 1u : 0u;
+        }
+        const uint32_t n = encode_frame(Opcode::SavePreset, 0, hdr.seq, &status, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SetLooper && hdr.length >= 1) {
+        switch (payload[0]) {
+            case 0: g_looper.clear(); break;
+            case 1: g_looper.start_record(); break;
+            case 2: g_looper.start_play(); break;
+            case 3: g_looper.start_overdub(); break;
+            case 4: g_looper.stop(); break;
+            default: break;
+        }
+        const uint8_t st = static_cast<uint8_t>(g_looper.state());
+        const uint32_t n = encode_frame(Opcode::SetLooper, 0, hdr.seq, &st, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::EnterSafeMode) {
+        guard.clear_faults_and_reset_counter();
+        const uint8_t ok[2] = {'O', 'K'};
+        const uint32_t n = encode_frame(Opcode::EnterSafeMode, 0, hdr.seq, ok, 2, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+}
+
+}  // namespace
+
+extern "C" void mr_firmware_main() {
+    // 0. FIRST ACTION: latch POWER_HOLD (GPIO8_IO29 + GPIO8_IO02) so board stays powered!
+    mr::bsp::board_latch_power_hold();
+
+    // 1. Lock analog mute immediately on boot before anything touches audio or I2C
+    mr::bsp::audio_codec_hold_silent();
+
+    // 2. Configure MPU + I-Cache
+    mr::boot::configure_mpu_and_caches();
+
+    // 3. Evaluate 3-Boot Guard & PRESET button Safe Mode
+    mr::boot::BootGuard guard(mr::boot::global_crash_journal());
+    const bool safe_mode = guard.on_boot(mr::bsp::is_preset_button_pressed());
+
+    // 4. Audit ARM clock, start 1 ms GPT1 + DWT, Battery & USB CDC
+    const mr::bsp::ClockAudit clk = mr::bsp::audit_arm_clock_hz();
+    mr::bsp::init_timers_and_dwt();
+    g_battery.reset();
+    mr::bsp::usb_otg1().init();
+
+    // 5. Initialize DSP graph + 6s IMA-ADPCM Looper (FlexSPI ROM API kept lazy until SavePreset!)
+    g_graph.bind_delay_memory(g_delay_ring_l, g_delay_ring_r);
+    g_graph.reset();
+    g_looper.attach_storage(g_looper_ram, sizeof(g_looper_ram));
+    load_factory_default_preset(g_active_preset);
+
+    mr::storage::AtomicPresetBank bank(mr::bsp::kPresetBankOffset, g_flash.as_flash_ops());
+    apply_active_scene(false);
+
+    // 6. Start Audio ONLY if NOT in Safe Mode!
+    // Start SAI1 clocks/DMA first so AK4619 has 24.576 MHz MCLK active during & after I2C init!
+    if (!safe_mode) {
+        const bool sai_ok = mr::bsp::sai1_dma().init(audio_irq_callback, nullptr, clk.arm_hz);
+        const bool codec_ok = g_codec.init_muted();
+        if (sai_ok) {
+            mr::bsp::sai1_dma().start();
+            if (codec_ok) {
+                g_codec.set_analog_mute(false);
+                mr::bsp::sai1_dma().set_muted(false);  // 20 ms linear anti-pop fade-in
+            }
+        }
+    }
+
+#if defined(__arm__) || defined(__ARM_ARCH)
+    __asm__ volatile("cpsie i" ::: "memory");
+#endif
+
+    mr::bsp::ButtonDebouncer preset_btn{};
+    uint32_t last_ms = mr::bsp::millis();
+
+    for (;;) {
+        mr_rtwdog3_refresh();
+        mr::bsp::usb_otg1().poll();
+
+        // Drain incoming MR01 control protocol frames
+        uint8_t chunk[64];
+        const uint32_t got = mr::bsp::usb_otg1().cdc_read(chunk, sizeof(chunk));
+        for (uint32_t i = 0; i < got; ++i) {
+            if (g_rx_len < sizeof(g_rx_accum)) {
+                g_rx_accum[g_rx_len++] = chunk[i];
+            } else {
+                g_rx_len = 0;
+            }
+            if (g_rx_len >= mr::proto::kHeaderBytes) {
+                mr::proto::FrameHeader hdr{};
+                const uint8_t* payload = nullptr;
+                if (mr::proto::decode_frame(g_rx_accum, g_rx_len, hdr, payload)) {
+                    handle_mr01_frame(hdr, payload, guard, bank, clk);
+                    g_rx_len = 0;
+                } else if (g_rx_accum[0] != 'M') {
+                    g_rx_len = 0;
+                }
+            }
+        }
+
+        const uint32_t now = mr::bsp::millis();
+        if (now != last_ms) {
+            last_ms = now;
+            preset_btn.update(mr::bsp::is_preset_button_pressed());
+            if (!safe_mode && preset_btn.falling_edge()) {
+                // Short press cycles scenes 0..3 smoothly with spillover
+                g_active_scene = static_cast<uint8_t>((g_active_scene + 1u) % mr::storage::kMaxScenes);
+                apply_active_scene(true);
+            }
+            if (!safe_mode && now >= mr::boot::kHealthyUptimeMs) guard.mark_healthy(now);
+
+            // Status LED indicator
+            if (safe_mode) {
+                mr::bsp::set_status_led(((now / 250u) & 1u) ? mr::bsp::LedColor::Orange : mr::bsp::LedColor::Off);
+            } else if (g_battery.status().valid && g_battery.status().low_cutoff) {
+                mr::bsp::set_status_led(((now / 150u) & 1u) ? mr::bsp::LedColor::Red : mr::bsp::LedColor::Off);
+            } else {
+                const mr::bsp::LedColor scene_colors[4] = {
+                    mr::bsp::LedColor::Green,
+                    mr::bsp::LedColor::Blue,
+                    mr::bsp::LedColor::Orange,
+                    mr::bsp::LedColor::Red,
+                };
+                mr::bsp::set_status_led(scene_colors[g_active_scene & 3u]);
+            }
+        }
+    }
+}

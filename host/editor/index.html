@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>MightyRig Editor — NUX Mighty Plug Pro Standalone</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span>MIGHTY<span class="accent">RIG</span></span>
+      <span class="sub">MP-3 Standalone · MIMXRT1176</span>
+    </div>
+
+    <div class="meters">
+      <div class="meter">
+        <span>CPU <strong id="cpuVal">29%</strong></span>
+        <div class="meter-bar"><div class="meter-fill" id="cpuFill"></div></div>
+      </div>
+      <div class="meter">
+        <span>OUT <strong id="outVal">-12 dB</strong></span>
+        <div class="meter-bar"><div class="meter-fill" id="outFill"></div></div>
+      </div>
+      <div class="meter">
+        <span>BATT <strong id="battVal">86%</strong></span>
+        <div class="meter-bar"><div class="meter-fill" id="battFill"></div></div>
+      </div>
+    </div>
+
+    <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+      <span id="connBadge" class="badge warn">DEMO SIMULATOR</span>
+      <button id="btnConnect" class="btn primary">Conectar USB (WebSerial)</button>
+      <button id="btnStage" class="btn">Stage View</button>
+      <button id="btnExport" class="btn">Export .json</button>
+      <label class="btn" style="margin:0;">
+        Import .json <input id="fileImport" type="file" accept=".json" hidden />
+      </label>
+    </div>
+  </header>
+
+  <section class="toolbar">
+    <label>Preset:
+      <select id="presetSelect"></select>
+    </label>
+    <input id="presetName" type="text" maxlength="23" value="Ambient Whammy Rig" />
+    <button id="btnSaveFlash" class="btn primary">Salvar A/B na Flash</button>
+
+    <div class="scenes" id="sceneTabs">
+      <button class="scene-btn active" data-scene="0">S1 Clean</button>
+      <button class="scene-btn" data-scene="1">S2 Crunch</button>
+      <button class="scene-btn" data-scene="2">S3 Lead</button>
+      <button class="scene-btn" data-scene="3">S4 Cloud Freeze</button>
+    </div>
+
+    <div style="margin-left:auto; display:flex; gap:8px; align-items:center;">
+      <label>BPM <input id="bpmInput" type="number" min="40" max="240" value="120" style="width:68px;" /></label>
+      <button id="btnTap" class="btn">TAP</button>
+    </div>
+  </section>
+
+  <main>
+    <div class="stage-overlay">
+      <h1 id="stagePresetTitle" style="font-size:2.4rem; margin:0;">01 — Ambient Whammy Rig</h1>
+      <p style="color:var(--muted);">Modo Palco · Clique ou use MIDI CC para trocar cenas com spillover de 4 s</p>
+      <div class="stage-scenes" id="stageScenes"></div>
+    </div>
+
+    <div class="routing-bar">
+      <div>
+        <strong>Cadeia de Sinal (16 blocos · arraste para reordenar)</strong>
+        <span style="margin-left:10px;">Spillover 4s · 48 kHz 24-bit · Soft Limiter ±0.98</span>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <label>Split:
+          <select id="splitMode">
+            <option value="0">Series</option>
+            <option value="1">Parallel Full-Range</option>
+            <option value="2">Parallel Crossover</option>
+            <option value="3">Parallel L/R</option>
+          </select>
+        </label>
+        <label>Join:
+          <select id="joinMode">
+            <option value="0">Blend</option>
+            <option value="1">Wide Stereo</option>
+          </select>
+        </label>
+        <select id="addBlockType">
+          <option value="11">Whammy / Pitch</option>
+          <option value="13">Dual Delay (Freeze)</option>
+          <option value="14">Cloud / Shimmer Reverb</option>
+          <option value="5">Overdrive (TS9/Klon/RAT)</option>
+          <option value="6">NAM A2 Lite Amp</option>
+          <option value="7">Cab IR (até 85ms)</option>
+          <option value="8">5-Band EQ</option>
+          <option value="9">Mod (Chorus/Phaser/Trem)</option>
+          <option value="10">AutoWah</option>
+          <option value="3">Compressor</option>
+          <option value="2">Smart Gate</option>
+        </select>
+        <button id="btnAddBlock" class="btn">+ Adicionar Bloco</button>
+      </div>
+    </div>
+
+    <div class="chain-wrap" id="chainWrap"></div>
+
+    <div class="inspector-grid">
+      <section class="card">
+        <h3>
+          <span id="inspTitle">Selecione um bloco</span>
+          <div style="display:flex; gap:8px;">
+            <button id="btnToggleBlock" class="btn">Ativo</button>
+            <button id="btnRemoveBlock" class="btn danger">Remover</button>
+          </div>
+        </h3>
+        <div id="inspExtra" style="margin-bottom:12px;"></div>
+        <div class="params-grid" id="paramsGrid"></div>
+      </section>
+
+      <aside style="display:flex; flex-direction:column; gap:16px;">
+        <section class="card">
+          <h3>Afinador Cromático (YIN) <span class="badge ok">±0.5 cent</span></h3>
+          <div class="tuner-box">
+            <div class="tuner-note" id="tunerNote">A4</div>
+            <div id="tunerMeta" style="font-size:0.82rem; color:var(--muted);">440.0 Hz · 0.0 cents</div>
+            <div class="tuner-track"><div class="tuner-needle" id="tunerNeedle"></div></div>
+          </div>
+          <h3>Looper RAM (IMA-ADPCM) <span id="looperBadge" class="badge">EMPTY</span></h3>
+          <div class="looper-btns">
+            <button class="btn danger" data-looper="1">● REC</button>
+            <button class="btn" data-looper="2">▶ PLAY</button>
+            <button class="btn" data-looper="3">＋ DUB</button>
+            <button class="btn" data-looper="4">■ STOP</button>
+            <button class="btn" data-looper="0">✕ CLEAR</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <h3>Segurança &amp; Telemetria RT1176</h3>
+          <div class="diag-list" id="diagBox">Aguardando telemetria...</div>
+        </section>
+      </aside>
+    </div>
+  </main>
+
+  <script type="module" src="src/editor.js"></script>
+</body>
+</html>
