@@ -92,7 +92,10 @@ def main() -> int:
             if len(pay) >= 68:
                 sai_irqs, aflags = struct.unpack_from("<II", pay, 60)
                 acks = (aflags >> 8) & 0xFF
-                extra = f" | codec_ok={aflags & 1} ({acks}/21) pll_lock={(aflags >> 2) & 1} sai_irqs={sai_irqs}"
+                extra = (
+                    f" | codec_ok={aflags & 1} ({acks}/21) pll_lock={(aflags >> 2) & 1} "
+                    f"nam={(aflags >> 3) & 1} ir={(aflags >> 4) & 1} sai_irqs={sai_irqs}"
+                )
             cpu_pct = (cpu_last * 100.0 / cpu_budget) if cpu_budget else 0.0
             peak_pct = (cpu_peak * 100.0 / cpu_budget) if cpu_budget else 0.0
             print(

@@ -1,4 +1,10 @@
 import { MightyRigTransport, Opcode, parseTelemetry } from "./protocol_mr01.js";
+import {
+  SIGNATURE_PRESETS,
+  extractNamA2Lite,
+  parseAndResampleWavIR,
+  importExternalPreset,
+} from "./presets_library.js";
 
 const SCENE_META = [
   { name: "S1 Clean",  short: "Clean",  ledName: "LED VERDE",    color: "var(--scene-0)" },
@@ -97,25 +103,94 @@ const transport = new MightyRigTransport();
 
 const state = {
   presetSlot: 0,
-  presetName: "Ambient Whammy Rig",
-  bpm: 120,
+  presetName: SIGNATURE_PRESETS[0].presetName,
+  bpm: SIGNATURE_PRESETS[0].bpm,
+  inputHpfHz: SIGNATURE_PRESETS[0].inputHpfHz,
+  masterDb: SIGNATURE_PRESETS[0].masterDb,
+  sceneNames: [...SIGNATURE_PRESETS[0].sceneNames],
   scene: 0,
   splitMode: 0,
   joinMode: 0,
-  selectedIdx: 2,
-  namFile: "Default Clean (none)",
-  irFile: "Default 4x12 (none)",
-  blocks: [
-    { type: 2,  enabled: true,  subtype: 0, flags: 0, p: [-62, 24, 80, 0, 0, 0, 0, 0] },
-    { type: 11, enabled: false, subtype: 0, flags: 1, p: [12, 1.0, 60, 80, 0.70, 0, 28, 0] },
-    { type: 5,  enabled: false, subtype: 1, flags: 4, p: [0.45, 0.55, 2, 0.20, 0, 0, 0, 0] },
-    { type: 6,  enabled: false, subtype: 0, flags: 0, p: [0, 3, 0, 0, 0, 0, 0, 0] },
-    { type: 7,  enabled: false, subtype: 0, flags: 0, p: [1.0, 0, 40, 0, 0, 0, 0, 0] },
-    { type: 13, enabled: false, subtype: 0, flags: 1, p: [300, 450, 0.42, 0.35, 4800, 0, 0, 0] },
-    { type: 14, enabled: false, subtype: 3, flags: 1, p: [0.82, 0.84, 5200, 0.45, 0.45, 0.20, 0, 0] },
-  ],
-  sceneMasks: [0x01, 0x25, 0x27, 0x61],
+  selectedIdx: 1,
+  namFile: "Sem captura .nam (baixe A2 Lite no TONE3000)",
+  irFile: "Sem Cab IR .wav",
+  blocks: SIGNATURE_PRESETS[0].blocks.map((b) => ({ ...b, p: [...b.p] })),
+  sceneMasks: [...SIGNATURE_PRESETS[0].sceneMasks],
 };
+
+async function syncFullRigToHardware() {
+  const scnt = Math.min(16, state.blocks.length);
+  const topo = new Uint8Array(20 + scnt * 4);
+  const dv = new DataView(topo.buffer);
+  topo[0] = scnt;
+  topo[1] = state.splitMode & 3;
+  topo[2] = state.joinMode & 1;
+  topo[3] = state.scene & 3;
+  dv.setFloat32(4, state.masterDb ?? 6.0, true);
+  dv.setFloat32(8, state.inputHpfHz ?? 35.0, true);
+  for (let s = 0; s < 4; s++) {
+    dv.setUint16(12 + s * 2, (state.sceneMasks[s] ?? 0) & 0xFFFF, true);
+  }
+  for (let i = 0; i < scnt; i++) {
+    const b = state.blocks[i];
+    const o = 20 + i * 4;
+    topo[o + 0] = b.type & 0xFF;
+    topo[o + 1] = (b.subtype || 0) & 0xFF;
+    topo[o + 2] = (b.flags || 0) & 0xFF;
+    topo[o + 3] = (b.branch || 0) & 1;
+  }
+  try {
+    await transport.send(Opcode.SetGraphTopology, topo);
+    for (let i = 0; i < scnt; i++) {
+      const b = state.blocks[i];
+      const st = new Uint8Array(38);
+      const sdv = new DataView(st.buffer);
+      st[0] = i;
+      st[1] = b.type & 0xFF;
+      st[2] = (b.subtype || 0) & 0xFF;
+      st[3] = (b.flags || 0) & 0xFF;
+      st[4] = (b.branch || 0) & 1;
+      st[5] = b.enabled ? 1 : 0;
+      for (let k = 0; k < 8; k++) sdv.setFloat32(6 + k * 4, Number(b.p[k] || 0), true);
+      await transport.send(Opcode.SetStageFull, st);
+    }
+  } catch (_) {}
+}
+
+async function uploadFloatArray(opcode, floats, onProgress) {
+  const CHUNK = 64;
+  for (let off = 0; off < floats.length; off += CHUNK) {
+    const cnt = Math.min(CHUNK, floats.length - off);
+    const isLast = (off + cnt) >= floats.length;
+    const pay = new Uint8Array(8 + cnt * 4);
+    const dv = new DataView(pay.buffer);
+    dv.setUint16(0, off, true);
+    dv.setUint16(2, cnt, true);
+    pay[4] = isLast ? 1 : 0;
+    for (let i = 0; i < cnt; i++) dv.setFloat32(8 + i * 4, floats[off + i], true);
+    const resp = await transport.send(opcode, pay);
+    if (!resp.payload || resp.payload[0] !== 1) {
+      throw new Error(`Hardware rejeitou chunk @${off} (len ${cnt}).`);
+    }
+    if (onProgress) onProgress(off + cnt, floats.length);
+  }
+}
+
+async function loadRigObject(rig) {
+  state.presetName = rig.presetName;
+  state.bpm = rig.bpm || 120;
+  state.inputHpfHz = rig.inputHpfHz ?? 35;
+  state.masterDb = rig.masterDb ?? 6.0;
+  state.sceneNames = Array.isArray(rig.sceneNames) ? [...rig.sceneNames] : ["S1 Clean", "S2 Crunch", "S3 Whammy", "S4 Cloud"];
+  state.blocks = rig.blocks.map((b) => ({ ...b, p: [...(b.p || [0,0,0,0,0,0,0,0])] }));
+  state.sceneMasks = [...rig.sceneMasks];
+  state.selectedIdx = Math.min(state.selectedIdx, Math.max(0, state.blocks.length - 1));
+  applySceneMask(0);
+  document.getElementById("presetName").value = state.presetName;
+  document.getElementById("bpmInput").value = state.bpm;
+  renderAll();
+  await syncFullRigToHardware();
+}
 
 function applySceneMask(sceneIdx) {
   state.scene = sceneIdx & 3;
@@ -227,6 +302,7 @@ function renderChain() {
         state.selectedIdx = idx;
         syncCurrentSceneMask();
         renderAll();
+        syncFullRigToHardware();
       }
     });
     wrap.appendChild(el);
@@ -285,46 +361,61 @@ function renderInspector() {
   }
   if (def.fileKind === "nam") {
     const lbl = document.createElement("label");
-    lbl.className = "btn";
-    lbl.innerHTML = `Carregar .nam A2 Lite (48kHz) <input type="file" accept=".nam,.json" hidden />`;
+    lbl.className = "btn primary";
+    lbl.innerHTML = `Carregar .nam A2 Lite (TONE3000) <input type="file" accept=".nam,.json" hidden />`;
+    const info = document.createElement("span");
+    info.style.fontSize = "0.8rem";
+    info.style.color = "var(--muted)";
+    info.textContent = state.namFile;
     lbl.querySelector("input").addEventListener("change", async (e) => {
       const f = e.target.files[0];
       if (!f) return;
       try {
         const parsed = JSON.parse(await f.text());
-        const sr = parsed.sample_rate || 48000;
-        const arch = parsed.architecture || "WaveNet";
-        state.namFile = `${f.name} (${arch} · ${sr} Hz)`;
-        alert(`NAM validado: ${state.namFile}`);
-        renderInspector();
+        const nam = extractNamA2Lite(parsed, f.name);
+        info.textContent = `Enviando ${nam.weights.length} pesos ao NUX...`;
+        await uploadFloatArray(Opcode.UploadNamChunk, nam.weights, (done, tot) => {
+          info.textContent = `Enviando NAM: ${Math.round((done * 100) / tot)}%`;
+        });
+        blk.enabled = true;
+        syncCurrentSceneMask();
+        await pushParam(state.selectedIdx, true, 0, blk.p[0]);
+        state.namFile = `${nam.label} · ATIVO NO NUX`;
+        renderAll();
       } catch (err) {
-        alert(`Arquivo .nam inválido: ${err.message}`);
+        alert(`Erro no .nam: ${err.message}`);
+        info.textContent = state.namFile;
       }
     });
-    const info = document.createElement("span");
-    info.style.fontSize = "0.8rem";
-    info.style.color = "var(--muted)";
-    info.textContent = state.namFile;
     extraEl.append(lbl, info);
   }
   if (def.fileKind === "ir") {
     const lbl = document.createElement("label");
-    lbl.className = "btn";
+    lbl.className = "btn primary";
     lbl.innerHTML = `Carregar Cab IR (.wav) <input type="file" accept=".wav" hidden />`;
-    lbl.querySelector("input").addEventListener("change", async (e) => {
-      const f = e.target.files[0];
-      if (!f) return;
-      const buf = await f.arrayBuffer();
-      const dv = new DataView(buf);
-      const sr = buf.byteLength >= 28 ? dv.getUint32(24, true) : 48000;
-      state.irFile = `${f.name} (${sr} Hz · ${(buf.byteLength / 1024).toFixed(1)} KiB)`;
-      alert(`Cab IR carregado: ${state.irFile}`);
-      renderInspector();
-    });
     const info = document.createElement("span");
     info.style.fontSize = "0.8rem";
     info.style.color = "var(--muted)";
     info.textContent = state.irFile;
+    lbl.querySelector("input").addEventListener("change", async (e) => {
+      const f = e.target.files[0];
+      if (!f) return;
+      try {
+        const ir = parseAndResampleWavIR(await f.arrayBuffer(), f.name);
+        info.textContent = `Enviando ${ir.taps.length} taps ao NUX...`;
+        await uploadFloatArray(Opcode.UploadIrChunk, ir.taps, (done, tot) => {
+          info.textContent = `Enviando Cab IR: ${Math.round((done * 100) / tot)}%`;
+        });
+        blk.enabled = true;
+        syncCurrentSceneMask();
+        await pushParam(state.selectedIdx, true, 0, blk.p[0]);
+        state.irFile = `${ir.label} · ATIVO NO NUX`;
+        renderAll();
+      } catch (err) {
+        alert(`Erro no Cab IR .wav: ${err.message}`);
+        info.textContent = state.irFile;
+      }
+    });
     extraEl.append(lbl, info);
   }
 
@@ -352,7 +443,10 @@ function renderScenesAndStage() {
   applySceneTheme();
 
   document.querySelectorAll("#sceneTabs .scene-btn").forEach((b) => {
-    b.classList.toggle("active", Number(b.dataset.scene) === state.scene);
+    const idx = Number(b.dataset.scene);
+    b.classList.toggle("active", idx === state.scene);
+    const labelSpan = b.querySelector("span:last-child");
+    if (labelSpan && state.sceneNames[idx]) labelSpan.textContent = state.sceneNames[idx];
   });
 
   document.getElementById("stagePresetTitle").textContent =
@@ -363,12 +457,13 @@ function renderScenesAndStage() {
   SCENE_META.forEach((sm, i) => {
     const btn = document.createElement("button");
     btn.className = `stage-scene scene-${i} ${i === state.scene ? "active" : ""}`;
+    const label = (state.sceneNames[i] || sm.name).replace(/^S\d+\s*/, "");
     btn.innerHTML = `
       <div class="st-top">
         <span>SCENE ${i + 1} · ${sm.ledName}</span>
         <span class="st-led"></span>
       </div>
-      <div class="st-name">${sm.short}</div>
+      <div class="st-name">${label}</div>
       <div class="st-fx">${describeSceneEffects(i)}</div>
     `;
     btn.addEventListener("click", () => selectScene(i));
@@ -421,6 +516,20 @@ async function selectScene(idx) {
 }
 
 function initControls() {
+  const sigSel = document.getElementById("signatureSelect");
+  if (sigSel) {
+    SIGNATURE_PRESETS.forEach((p, idx) => {
+      const opt = document.createElement("option");
+      opt.value = idx;
+      opt.textContent = p.presetName;
+      sigSel.appendChild(opt);
+    });
+    sigSel.addEventListener("change", () => {
+      const p = SIGNATURE_PRESETS[Number(sigSel.value)];
+      if (p) loadRigObject(p);
+    });
+  }
+
   const sel = document.getElementById("presetSelect");
   for (let i = 0; i < 32; i++) {
     const opt = document.createElement("option");
@@ -453,6 +562,7 @@ function initControls() {
     state.selectedIdx = state.blocks.length - 1;
     syncCurrentSceneMask();
     renderAll();
+    syncFullRigToHardware();
   });
 
   document.getElementById("btnToggleBlock").addEventListener("click", () => {
@@ -470,6 +580,16 @@ function initControls() {
     state.selectedIdx = Math.max(0, state.selectedIdx - 1);
     syncCurrentSceneMask();
     renderAll();
+    syncFullRigToHardware();
+  });
+
+  document.getElementById("splitMode").addEventListener("change", (e) => {
+    state.splitMode = Number(e.target.value);
+    syncFullRigToHardware();
+  });
+  document.getElementById("joinMode").addEventListener("change", (e) => {
+    state.joinMode = Number(e.target.value);
+    syncFullRigToHardware();
   });
 
   document.getElementById("btnSaveFlash").addEventListener("click", async () => {
@@ -533,7 +653,8 @@ function initControls() {
       badge.textContent = "USB AO VIVO (MR01)";
       badge.className = "badge ok";
       btn.textContent = "Desconectar USB";
-      document.getElementById("diagBox").innerHTML = "<strong>USB MR01 conectado!</strong><br/>Lendo telemetria ao vivo do RT1176...";
+      document.getElementById("diagBox").innerHTML = "<strong>USB MR01 conectado!</strong><br/>Sincronizando rig atual com o RT1176...";
+      await syncFullRigToHardware();
       pollTelemetry();
     } catch (e) {
       alert(e.message);
@@ -553,14 +674,9 @@ function initControls() {
     if (!f) return;
     try {
       const obj = JSON.parse(await f.text());
-      if (!Array.isArray(obj.blocks)) throw new Error("Falta lista de blocos");
-      state.presetName = obj.presetName || state.presetName;
-      state.bpm = obj.bpm || 120;
-      state.blocks = obj.blocks;
-      state.sceneMasks = obj.sceneMasks || state.sceneMasks;
-      document.getElementById("presetName").value = state.presetName;
-      document.getElementById("bpmInput").value = state.bpm;
-      renderAll();
+      const rig = importExternalPreset(obj);
+      await loadRigObject(rig);
+      alert(`Preset importado (${rig.source}): "${rig.presetName}" (${rig.blocks.length} blocos)`);
     } catch (err) {
       alert(`Falha ao importar preset: ${err.message}`);
     }
@@ -639,7 +755,7 @@ async function pollTelemetry() {
     if (sLp) sLp.textContent = `LOOPER: ${lp}`;
 
     const codecStatus = t.audioFlags !== undefined
-      ? `AK4619: ${(t.audioFlags & 1) ? "OK" : "FAIL"} (${(t.audioFlags >> 8) & 0xFF}/21) · PLL: ${(t.audioFlags & 4) ? "LOCK" : "OFF"} · SAI1 IRQs: ${t.saiIrqCount}`
+      ? `AK4619: ${(t.audioFlags & 1) ? "OK" : "FAIL"} (${(t.audioFlags >> 8) & 0xFF}/21) · PLL: ${(t.audioFlags & 4) ? "LOCK" : "OFF"} · NAM: ${(t.audioFlags & 8) ? "ATIVO" : "OFF"} · IR: ${(t.audioFlags & 16) ? "ATIVO" : "OFF"} · IRQs: ${t.saiIrqCount}`
       : "";
     document.getElementById("diagBox").innerHTML = `
       Firmware: <strong>${t.mode}</strong>${transport.mode === "demo" ? " (Demo)" : " (AO VIVO)"}<br/>

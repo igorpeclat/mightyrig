@@ -12,10 +12,14 @@ export const Opcode = {
   ToggleBlock: 0x11,
   SelectScene: 0x12,
   GetTuner: 0x13,
+  SetGraphTopology: 0x14,
+  SetStageFull: 0x16,
   LoadPreset: 0x20,
   SavePreset: 0x21,
   SetLooper: 0x22,
   SetSplitJoin: 0x23,
+  UploadNamChunk: 0x30,
+  UploadIrChunk: 0x31,
   EnterSafeMode: 0x7e,
   Error: 0xff,
 };
@@ -201,6 +205,12 @@ export class MightyRigTransport {
       const map = [0, 1, 2, 3, 4];
       d.looperState = map[payload[0]] ?? 0;
       return { opcode, seq, payload: new Uint8Array([d.looperState]) };
+    }
+    if (opcode === Opcode.UploadNamChunk) {
+      return { opcode, seq, payload: new Uint8Array([1, 1]) };
+    }
+    if (opcode === Opcode.UploadIrChunk) {
+      return { opcode, seq, payload: new Uint8Array([1, 0x00, 0x08]) };
     }
     if (opcode === Opcode.GetTelemetry) {
       const t = (performance.now() - d.uptimeStart) / 1000;

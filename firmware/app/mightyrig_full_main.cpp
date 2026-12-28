@@ -39,9 +39,10 @@ MR_OCRAM_DSP static float g_delay_ring_r[mr::dsp::FxDualDelay::kMaxDelaySamples]
 MR_OCRAM_DSP static uint8_t g_flash_scratch_a[mr::storage::kRecordBytes];
 MR_OCRAM_DSP static uint8_t g_flash_scratch_b[mr::storage::kRecordBytes];
 
-// Zero-wait-state DTCM (.bss) holds 6s IMA-ADPCM looper + active preset
+// Zero-wait-state DTCM (.bss) holds 6s IMA-ADPCM looper + shared 16 KiB NAM/IR upload staging buffer
 static mr::dsp::Looper g_looper;
 static uint8_t g_looper_ram[144000];  // 6 s @ 48 kHz mono 4-bit IMA-ADPCM
+static float g_upload_staging[mr::dsp::CabIR::kMaxTaps];  // 16 KiB shared by NAM (1871f) & Cab IR (4096f)
 MR_OCRAM_DSP static mr::storage::PresetPayload g_active_preset;
 
 static mr::bsp::Ak4619Codec g_codec;
@@ -259,6 +260,8 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
 #if defined(__arm__) || defined(__ARM_ARCH)
         if ((mr::hw::mmio32(0x40C84300u) & (1u << 29)) != 0u) aflags |= 4u;
 #endif
+        if (g_graph.nam().ready()) aflags |= 8u;
+        if (g_graph.cab_ir().active_taps() > 0u) aflags |= 16u;
         tp.audio_flags = aflags;
 
         const uint32_t n = encode_frame(Opcode::GetTelemetry, 0, hdr.seq,
@@ -305,6 +308,135 @@ static void handle_mr01_frame(const mr::proto::FrameHeader& hdr,
         }
         const uint8_t ok[1] = {1};
         const uint32_t n = encode_frame(Opcode::SetBlockParam, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SetGraphTopology && hdr.length >= 20u) {
+        // [0]=stage_count (1..16), [1]=split_mode, [2]=join_mode, [3]=active_scene,
+        // [4..7]=master_db, [8..11]=input_hpf_hz, [12..19]=4*uint16 scene masks,
+        // [20..]=stage_count * 4B (type, subtype, flags, branch)
+        const uint8_t scnt = payload[0];
+        if (scnt >= 1u && scnt <= mr::dsp::kMaxStages && hdr.length >= 20u + scnt * 4u) {
+            auto& g = g_active_preset.base_graph;
+            g.stage_count = scnt;
+            g.post_split.split_mode = static_cast<mr::dsp::SplitMode>(payload[1] <= 3u ? payload[1] : 0u);
+            g.post_split.join_mode = static_cast<mr::dsp::JoinMode>(payload[2] <= 1u ? payload[2] : 0u);
+            float master_db = 6.0f, hpf_hz = 35.0f;
+            mr::mem::copy(&master_db, payload + 4, 4);
+            mr::mem::copy(&hpf_hz, payload + 8, 4);
+            g.master_db = mr::dsp::clampf(master_db, -24.0f, 12.0f);
+            g.input_hpf_hz = mr::dsp::clampf(hpf_hz, 0.0f, 250.0f);
+            for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) {
+                uint16_t mask = 0;
+                mr::mem::copy(&mask, payload + 12 + s * 2u, 2);
+                g_active_preset.scenes[s].enabled_mask_lo = static_cast<uint8_t>(mask & 0xFFu);
+                g_active_preset.scenes[s].enabled_mask_hi = static_cast<uint8_t>((mask >> 8) & 0xFFu);
+                g_active_preset.scenes[s].master_db = g.master_db;
+            }
+            for (uint32_t i = 0; i < scnt; ++i) {
+                const uint32_t off = 20u + i * 4u;
+                g.stages[i].type = static_cast<mr::dsp::BlockType>(payload[off + 0u]);
+                g.stages[i].subtype = payload[off + 1u];
+                g.stages[i].flags = payload[off + 2u];
+                g.stages[i].branch = payload[off + 3u] & 1u;
+            }
+            g_active_scene = payload[3] & 3u;
+            apply_active_scene(true);
+        }
+        const uint8_t ok[1] = {1};
+        const uint32_t n = encode_frame(Opcode::SetGraphTopology, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::SetStageFull && hdr.length >= 38u) {
+        // [0]=stage_idx, [1]=type, [2]=subtype, [3]=flags, [4]=branch, [5]=enabled, [6..37]=8*float32 LE
+        const uint8_t st = payload[0];
+        if (st < mr::dsp::kMaxStages) {
+            auto& g = g_active_preset.base_graph;
+            g.stages[st].type = static_cast<mr::dsp::BlockType>(payload[1]);
+            g.stages[st].subtype = payload[2];
+            g.stages[st].flags = payload[3];
+            g.stages[st].branch = payload[4] & 1u;
+            float params[mr::dsp::kMaxParams];
+            mr::mem::copy(params, payload + 6, sizeof(params));
+            mr::mem::copy(g.stages[st].p, params, sizeof(params));
+            for (uint32_t s = 0; s < mr::storage::kMaxScenes; ++s) {
+                mr::mem::copy(g_active_preset.scenes[s].params[st], params, sizeof(params));
+            }
+            auto& cur = g_active_preset.scenes[g_active_scene];
+            uint8_t& mb = (st < 8u) ? cur.enabled_mask_lo : cur.enabled_mask_hi;
+            const uint8_t bit = static_cast<uint8_t>(1u << (st & 7u));
+            if (payload[5]) mb |= bit;
+            else mb &= static_cast<uint8_t>(~bit);
+            apply_active_scene(true);
+        }
+        const uint8_t ok[1] = {1};
+        const uint32_t n = encode_frame(Opcode::SetStageFull, 0, hdr.seq, ok, 1, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::UploadNamChunk && hdr.length >= 8u) {
+        uint16_t off = 0, cnt = 0;
+        mr::mem::copy(&off, payload + 0, 2);
+        mr::mem::copy(&cnt, payload + 2, 2);
+        const uint8_t flags = payload[4];
+        uint8_t resp[2] = {0, 0};
+        if (cnt <= 64u && (static_cast<uint32_t>(off) + cnt) <= mr::dsp::NamA2Lite::kWeightCount
+            && hdr.length >= 8u + static_cast<uint32_t>(cnt) * 4u) {
+            if (cnt > 0u) {
+                mr::mem::copy(g_upload_staging + off, payload + 8, static_cast<uint32_t>(cnt) * 4u);
+            }
+            resp[0] = 1u;
+            if ((flags & 1u) != 0u) {
+                bool loaded = false;
+#if defined(__arm__) || defined(__ARM_ARCH)
+                __asm__ volatile("cpsid i" ::: "memory");
+#endif
+                loaded = g_graph.nam().load(g_upload_staging, mr::dsp::NamA2Lite::kWeightCount);
+#if defined(__arm__) || defined(__ARM_ARCH)
+                __asm__ volatile("cpsie i" ::: "memory");
+#endif
+                resp[0] = loaded ? 1u : 0u;
+                resp[1] = g_graph.nam().ready() ? 1u : 0u;
+            }
+        }
+        const uint32_t n = encode_frame(Opcode::UploadNamChunk, 0, hdr.seq, resp, 2, g_tx_frame, sizeof(g_tx_frame));
+        if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
+        return;
+    }
+
+    if (op == Opcode::UploadIrChunk && hdr.length >= 8u) {
+        uint16_t off = 0, cnt = 0;
+        mr::mem::copy(&off, payload + 0, 2);
+        mr::mem::copy(&cnt, payload + 2, 2);
+        const uint8_t flags = payload[4];
+        uint8_t resp[3] = {0, 0, 0};
+        const uint32_t total = static_cast<uint32_t>(off) + cnt;
+        if (cnt <= 64u && total <= mr::dsp::CabIR::kMaxTaps
+            && hdr.length >= 8u + static_cast<uint32_t>(cnt) * 4u) {
+            if (cnt > 0u) {
+                mr::mem::copy(g_upload_staging + off, payload + 8, static_cast<uint32_t>(cnt) * 4u);
+            }
+            resp[0] = 1u;
+            if ((flags & 1u) != 0u && total > 0u) {
+                bool loaded = false;
+#if defined(__arm__) || defined(__ARM_ARCH)
+                __asm__ volatile("cpsid i" ::: "memory");
+#endif
+                loaded = g_graph.cab_ir().load(g_upload_staging, total);
+#if defined(__arm__) || defined(__ARM_ARCH)
+                __asm__ volatile("cpsie i" ::: "memory");
+#endif
+                resp[0] = loaded ? 1u : 0u;
+                const uint16_t taps = static_cast<uint16_t>(g_graph.cab_ir().active_taps());
+                resp[1] = static_cast<uint8_t>(taps & 0xFFu);
+                resp[2] = static_cast<uint8_t>((taps >> 8) & 0xFFu);
+            }
+        }
+        const uint32_t n = encode_frame(Opcode::UploadIrChunk, 0, hdr.seq, resp, 3, g_tx_frame, sizeof(g_tx_frame));
         if (n > 0) mr::bsp::usb_otg1().cdc_write(g_tx_frame, n);
         return;
     }
